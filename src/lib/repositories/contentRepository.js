@@ -374,28 +374,30 @@ export async function getCourseBySlug(
         sourceImportId: v.source_import_id || null,
         createdAt: v.created_at,
       })),
-    assessments: (assessments || []).map((/** @type {any} */ a) => {
-      const qs = Array.isArray(a.questions)
-        ? a.questions.filter((/** @type {any} */ q) => (q.publication_status || 'published') === 'published')
-        : [];
-      return {
-        id: a.id,
-        skillId: a.skill_id || course.skillId,
-        courseId: a.course_id,
-        phaseId: a.phase_id,
-        lessonId: a.lesson_id,
-        quizType: a.quiz_type,
-        title: a.title,
-        description: a.description,
-        passPercent: a.pass_percent ?? null,
-        timeLimitMinutes: a.time_limit_minutes,
-        questionCount: a.question_count ?? qs.length,
-        secondsPerQuestion: a.seconds_per_question ?? 20,
-        publicationStatus: a.publication_status || 'published',
-        maxAttempts: a.max_attempts,
-        questions: qs,
-      };
-    }),
+    assessments: (assessments || [])
+      .filter((/** @type {any} */ a) => includeDrafts || (a.publication_status || 'published') === 'published')
+      .map((/** @type {any} */ a) => {
+        const qs = Array.isArray(a.questions)
+          ? a.questions.filter((/** @type {any} */ q) => includeDrafts || (q.publication_status || 'published') === 'published')
+          : [];
+        return {
+          id: a.id,
+          skillId: a.skill_id || course.skillId,
+          courseId: a.course_id,
+          phaseId: a.phase_id,
+          lessonId: a.lesson_id,
+          quizType: a.quiz_type,
+          title: a.title,
+          description: a.description,
+          passPercent: a.pass_percent ?? null,
+          timeLimitMinutes: a.time_limit_minutes,
+          questionCount: a.question_count ?? qs.length,
+          secondsPerQuestion: a.seconds_per_question ?? 20,
+          publicationStatus: a.publication_status || 'published',
+          maxAttempts: a.max_attempts,
+          questions: qs,
+        };
+      }),
     challenges: (challenges || []).map(mapChallenge),
   };
 }

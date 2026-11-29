@@ -23,7 +23,7 @@ function collectFiles(dir, extFilter) {
   return out;
 }
 
-test('Ordered Supabase migrations 000001-000014 exist and stay non-destructive', () => {
+test('Ordered Supabase migrations 000001-000015 exist and stay non-destructive', () => {
   const files = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
   assert.deepEqual(files, [
     '20261121000001_extensions_and_schema.sql',
@@ -40,6 +40,7 @@ test('Ordered Supabase migrations 000001-000014 exist and stay non-destructive',
     '20261123000012_complete_99_skill_pathways.sql',
     '20261125000013_privilege_and_rls_trigger_hardening.sql',
     '20261127000014_content_import_export_recovery.sql',
+    '20261129000015_assessment_schema_alignment.sql',
   ]);
 
   for (const file of files) {
@@ -63,6 +64,8 @@ test('SQL security policies enforce role protection, RLS column locks, internal 
   const m9 = fs.readFileSync(path.join(MIGRATIONS_DIR, '20261121000009_seed_data.sql'), 'utf8');
   const m10 = fs.readFileSync(path.join(MIGRATIONS_DIR, '20261122000010_backend_hardening.sql'), 'utf8');
 
+  const m15 = fs.readFileSync(path.join(MIGRATIONS_DIR, '20261129000015_assessment_schema_alignment.sql'), 'utf8');
+
   // Role escalation protection
   assert.match(m3, /trg_protect_profile_privileged_fields/);
   assert.match(m3, /new\.email_confirmed_at is not null/);
@@ -72,6 +75,15 @@ test('SQL security policies enforce role protection, RLS column locks, internal 
   assert.match(m4, /grant update \(first_name, full_name\) on public\.profiles to authenticated/);
   assert.match(m10, /revoke all on public\.questions from public, anon, authenticated/);
   assert.match(m10, /grant select \(id, quiz_id, position, question_type, difficulty, marks, prompt, context_text, options\)\s+on public\.questions to authenticated/i);
+  assert.match(m15, /revoke all on public\.questions from public, anon, authenticated/);
+  assert.match(
+    m15,
+    /grant select \(\s*id,\s*quiz_id,\s*position,\s*question_type,\s*difficulty,\s*marks,\s*prompt,\s*context_text,\s*options,\s*publication_status\s*\)\s+on public\.questions to authenticated/i
+  );
+  assert.doesNotMatch(
+    m15,
+    /grant select\s*\([^)]*(?:correct_index|answer_config|explanation)[^)]*\)\s*on public\.questions/i
+  );
   for (const tbl of [
     'course_enrollments',
     'course_completions',
@@ -177,9 +189,18 @@ test('Standalone SQL files and Supabase CLI configuration stay synchronized with
   const s6 = fs.readFileSync(path.join(SUPABASE_DIR, '06_dashboard.sql'), 'utf8');
 
   assert.doesNotMatch(s2, /grant\s+insert\s*,\s*update\s*,\s*delete\s+on\s+public\.questions\s+to\s+authenticated/i);
+  assert.match(
+    s2,
+    /grant select\s*\(\s*id,\s*quiz_id,\s*position,\s*question_type,\s*difficulty,\s*marks,\s*prompt,\s*context_text,\s*options,\s*publication_status\s*\)\s+on public\.questions to authenticated/i
+  );
+  assert.doesNotMatch(
+    s2,
+    /grant select\s*\([^)]*(?:correct_index|answer_config|explanation)[^)]*\)\s*on public\.questions/i
+  );
   assert.match(s2, /content_imports_select_admin_only/);
   assert.match(s2, /revoke all on public\.content_imports from public, anon, authenticated/);
   assert.match(s3, /recompute_user_skill_level/);
+  assert.match(s3, /save_quiz_draft_answers/);
   assert.match(s3, /admin_delete_question/);
   assert.match(s3, /admin_bulk_import_course_content/);
   assert.match(s3, /admin_restore_course_snapshot/);

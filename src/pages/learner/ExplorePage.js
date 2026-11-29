@@ -24,7 +24,7 @@ import { renderSkillCard, renderCourseCard, renderEmptyState } from '../../compo
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderExplorePage({ session }) {
+export async function renderExplorePage({ session, supabaseClient }) {
   if (!session?.user) {
     return { html: '', bind() {} };
   }
@@ -49,17 +49,17 @@ export async function renderExplorePage({ session }) {
     submissions,
     userSkills,
   ] = await Promise.all([
-    listCategories(),
-    listSkills(),
-    listAllCourses({ includeDrafts: false }),
-    listAllQuizzes(),
-    listAllChallenges(),
-    getCourseEnrollments(userId),
-    getLessonProgress(userId),
-    getActivityProgress(userId),
-    getUserAllQuizAttempts(userId),
-    getUserSubmissions(userId),
-    getUserSkills(userId),
+    listCategories(supabaseClient),
+    listSkills({ client: supabaseClient }),
+    listAllCourses({ includeDrafts: false, client: supabaseClient }),
+    listAllQuizzes(supabaseClient),
+    listAllChallenges(supabaseClient),
+    getCourseEnrollments(userId, supabaseClient),
+    getLessonProgress(userId, undefined, supabaseClient),
+    getActivityProgress(userId, null, supabaseClient),
+    getUserAllQuizAttempts(userId, supabaseClient),
+    getUserSubmissions(userId, null, supabaseClient),
+    getUserSkills(userId, supabaseClient),
   ]);
 
   const userSkillById = new Map(userSkills.map((us) => [us.skillId, us]));

@@ -1,4 +1,4 @@
--- 02_security.sql (Synchronized with migrations 000003-000004, 20261122000010, and 20261123000011)
+-- 02_security.sql (Synchronized with migrations 000003-000004, 20261122000010, 20261123000011, and 20261129000015)
 
 -- 20261121000003_auth_and_profiles.sql
 -- Hardened authentication, role protection, and controlled admin provisioning.
@@ -373,30 +373,35 @@ create policy "catalog_read_quizzes" on public.quizzes
   using (
     public.is_admin()
     or (
-      course_id is null
-      and exists (
-        select 1 from public.skills s
-        where s.id = quizzes.skill_id and s.publication_status = 'published'
-      )
-    )
-    or (
-      course_id is not null
-      and exists (
-        select 1 from public.courses c
-        where c.id = quizzes.course_id and c.publication_status = 'published'
-      )
+      publication_status = 'published'
       and (
-        phase_id is null
-        or exists (
-          select 1 from public.phases p
-          where p.id = quizzes.phase_id and p.publication_status = 'published'
+        (
+          course_id is null
+          and exists (
+            select 1 from public.skills s
+            where s.id = quizzes.skill_id and s.publication_status = 'published'
+          )
         )
-      )
-      and (
-        lesson_id is null
-        or exists (
-          select 1 from public.lessons l
-          where l.id = quizzes.lesson_id and l.publication_status = 'published'
+        or (
+          course_id is not null
+          and exists (
+            select 1 from public.courses c
+            where c.id = quizzes.course_id and c.publication_status = 'published'
+          )
+          and (
+            phase_id is null
+            or exists (
+              select 1 from public.phases p
+              where p.id = quizzes.phase_id and p.publication_status = 'published'
+            )
+          )
+          and (
+            lesson_id is null
+            or exists (
+              select 1 from public.lessons l
+              where l.id = quizzes.lesson_id and l.publication_status = 'published'
+            )
+          )
         )
       )
     )
@@ -448,17 +453,19 @@ create policy "catalog_admin_opportunities" on public.opportunities
 -- Admins read full questions strictly through admin_get_quiz_questions RPC.
 -- ---------------------------------------------------------------------------
 revoke all on public.questions from public, anon, authenticated;
-grant select (id, quiz_id, position, question_type, difficulty, marks, prompt, context_text, options) on public.questions to authenticated;
+grant select (id, quiz_id, position, question_type, difficulty, marks, prompt, context_text, options, publication_status) on public.questions to authenticated;
 
 drop policy if exists "questions_read_authenticated" on public.questions;
 create policy "questions_read_authenticated" on public.questions
   for select to authenticated
   using (
     not public.is_admin()
+    and publication_status = 'published'
     and exists (
       select 1
       from public.quizzes q
       where q.id = questions.quiz_id
+        and q.publication_status = 'published'
         and (
           (
             q.course_id is null

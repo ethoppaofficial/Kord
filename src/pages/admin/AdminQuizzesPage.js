@@ -49,11 +49,11 @@ registerSessionCleanup(() => {
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderAdminQuizzesPage({ currentPath, rerender }) {
+export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseClient }) {
   const [quizzes, skills, courses] = await Promise.all([
-    adminListAllQuizzes(),
-    listSkills({ includeDrafts: true }),
-    listAllCourses({ includeDrafts: true }),
+    adminListAllQuizzes(supabaseClient),
+    listSkills({ includeDrafts: true, client: supabaseClient }),
+    listAllCourses({ includeDrafts: true, client: supabaseClient }),
   ]);
 
   if (!selectedQuizId || !quizzes.some((q) => q.id === selectedQuizId)) {
@@ -61,16 +61,16 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
   }
 
   const activeQuiz = quizzes.find((q) => q.id === selectedQuizId) || null;
-  const questions = selectedQuizId ? await adminGetQuizQuestions(selectedQuizId) : [];
+  const questions = selectedQuizId ? await adminGetQuizQuestions(selectedQuizId, supabaseClient) : [];
   const editingQuestion = editingQuestionId
     ? questions.find((q) => q.id === editingQuestionId) || null
     : null;
 
   const activeCourseDetail = activeQuiz?.courseId
-    ? await getCourseById(activeQuiz.courseId, { includeDrafts: true })
+    ? await getCourseById(activeQuiz.courseId, { includeDrafts: true, client: supabaseClient })
     : null;
   const createCourseDetail = createCourseId
-    ? await getCourseById(createCourseId, { includeDrafts: true })
+    ? await getCourseById(createCourseId, { includeDrafts: true, client: supabaseClient })
     : null;
 
   const readiness = resolveAssessmentBankReadiness(activeQuiz, questions);
@@ -86,6 +86,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
   const isTrueFalse = selectedQuestionType === 'true_false';
   const isSingleChoiceVisual = !isManual && !isFill && !isOrder && !isMultiSelect && !isTrueFalse;
 
+  /** @type {import('../../types/kord.d.ts').QuizQuestion[]} */
   let previewSample = [];
   if (previewOpen && activeQuiz) {
     const pub = questions.filter((q) => (q.publicationStatus || 'published') === 'published');
@@ -113,11 +114,15 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
         <div class="field">
           <label class="field-label" for="admin-quiz-select">Select Assessment (${quizzes.length})</label>
           <select class="select" id="admin-quiz-select">
-            ${quizzes
-              .map(
-                (q) => `<option value="${escapeHtml(q.id)}" ${q.id === selectedQuizId ? 'selected' : ''}>[${escapeHtml(q.publicationStatus || 'published')}] ${escapeHtml(q.skillTitle || '')}${q.courseTitle ? ` · ${escapeHtml(q.courseTitle)}` : ''} — ${escapeHtml(q.title)}</option>`
-              )
-              .join('')}
+            ${
+              quizzes.length === 0
+                ? '<option value="">No assessments created yet</option>'
+                : quizzes
+                    .map(
+                      (q) => `<option value="${escapeHtml(q.id)}" ${q.id === selectedQuizId ? 'selected' : ''}>[${escapeHtml(q.publicationStatus || 'published')}] ${escapeHtml(q.skillTitle || '')}${q.courseTitle ? ` · ${escapeHtml(q.courseTitle)}` : ''} — ${escapeHtml(q.title)}</option>`
+                    )
+                    .join('')
+            }
           </select>
         </div>
         <div style="display:flex; flex-direction:column; justify-content:flex-end; gap:8px;">
@@ -188,7 +193,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
                         (q, idx) => `<div class="divider-row" style="flex-direction:column; align-items:stretch; gap:6px;">
                           <strong style="font-size:13.5px; color:var(--color-navy);"><span class="mono-num">${idx + 1}.</span> ${escapeHtml(q.prompt)}</strong>
                           <div style="display:flex; flex-direction:column; gap:3px; padding-left:14px; font-size:12.5px; color:var(--color-text-secondary);">
-                            ${(q.options || []).map((opt, oi) => `<div>${String.fromCharCode(65 + oi)}. ${escapeHtml(opt)}</div>`).join('')}
+                            ${(q.options || []).map((/** @type {string} */ opt, /** @type {number} */ oi) => `<div>${String.fromCharCode(65 + oi)}. ${escapeHtml(opt)}</div>`).join('')}
                           </div>
                         </div>`
                       )
@@ -386,7 +391,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
               <label class="field-label" for="q-explanation">Post-submission explanation / grading note</label>
               <textarea class="textarea" id="q-explanation" name="explanation" style="min-height:64px;" required placeholder="Shown to learners only after they submit…">${escapeHtml(editingQuestion?.explanation || '')}</textarea>
             </div>
-            <button type="submit" class="btn btn-primary btn-sm">${editingQuestion ? 'Save Question Changes' : 'Add Question to Bank'}</button>
+            <button type="submit" class="btn btn-primary btn-sm" ${selectedQuizId ? '' : 'disabled'}>${editingQuestion ? 'Save Question Changes' : 'Add Question to Bank'}</button>
           </form>
         </div>
 
@@ -589,23 +594,26 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
           const q = questions.find((item) => item.id === qId);
           if (!q || !selectedQuizId) return;
           try {
-            await adminUpsertQuestion({
-              id: q.id,
-              quizId: selectedQuizId,
-              position: q.position,
-              questionType: q.questionType,
-              difficulty: q.difficulty,
-              marks: q.marks,
-              prompt: q.prompt,
-              contextText: q.contextText,
-              options: q.options,
-              correctIndex: q.correctIndex ?? 0,
-              correctIndices: q.correctIndices,
-              acceptedAnswers: q.acceptedAnswers,
-              correctOrder: q.correctOrder,
-              explanation: q.explanation,
-              publicationStatus: nextStatus,
-            });
+            await adminUpsertQuestion(
+              {
+                id: q.id,
+                quizId: selectedQuizId,
+                position: q.position,
+                questionType: q.questionType,
+                difficulty: q.difficulty,
+                marks: q.marks,
+                prompt: q.prompt,
+                contextText: q.contextText,
+                options: q.options,
+                correctIndex: q.correctIndex ?? 0,
+                correctIndices: q.correctIndices,
+                acceptedAnswers: q.acceptedAnswers,
+                correctOrder: q.correctOrder,
+                explanation: q.explanation,
+                publicationStatus: nextStatus,
+              },
+              supabaseClient
+            );
             showToast(`Question marked ${nextStatus}.`, 'success');
             rerender({ silent: true });
           } catch (err) {
@@ -654,7 +662,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
           if (btn.disabled || !selectedQuizId) return;
           btn.disabled = true;
           try {
-            await adminDeleteQuestion(selectedQuizId, btn.dataset.delQ || '');
+            await adminDeleteQuestion(selectedQuizId, btn.dataset.delQ || '', supabaseClient);
             if (editingQuestionId === btn.dataset.delQ) editingQuestionId = null;
             showToast('Question removed.', 'success');
             rerender({ silent: true });
@@ -667,12 +675,16 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
 
       root.querySelector('#admin-question-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (!selectedQuizId) return;
+        if (!selectedQuizId) {
+          showToast('Create or select an assessment before adding questions.', 'error');
+          return;
+        }
         const fd = new FormData(/** @type {HTMLFormElement} */ (e.currentTarget));
         const qType = String(fd.get('questionType'));
         const pubStatus = String(fd.get('publicationStatus') || 'published');
 
-        let options = [];
+        /** @type {string[]} */
+        let options;
         let resolvedCorrectIndex = Number(fd.get('correctIndex') || 0);
         if (qType === 'true_false') {
           options = ['True', 'False'];
@@ -703,23 +715,26 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
         const correctOrder = qType === 'ordering' ? options.map((_, i) => i) : null;
 
         try {
-          await adminUpsertQuestion({
-            id: editingQuestionId || undefined,
-            quizId: selectedQuizId,
-            position: editingQuestion?.position,
-            questionType: qType,
-            marks: Number(fd.get('marks') || 1),
-            difficulty: String(fd.get('difficulty') || 'medium'),
-            prompt: String(fd.get('prompt')),
-            contextText: String(fd.get('contextText') || ''),
-            options,
-            correctIndex: resolvedCorrectIndex,
-            correctIndices: correctIndices.length ? correctIndices : null,
-            acceptedAnswers: acceptedAnswers.length ? acceptedAnswers : null,
-            correctOrder,
-            explanation: String(fd.get('explanation')),
-            publicationStatus: pubStatus,
-          });
+          await adminUpsertQuestion(
+            {
+              id: editingQuestionId || undefined,
+              quizId: selectedQuizId,
+              position: editingQuestion?.position,
+              questionType: qType,
+              marks: Number(fd.get('marks') || 1),
+              difficulty: String(fd.get('difficulty') || 'medium'),
+              prompt: String(fd.get('prompt')),
+              contextText: String(fd.get('contextText') || ''),
+              options,
+              correctIndex: resolvedCorrectIndex,
+              correctIndices: correctIndices.length ? correctIndices : null,
+              acceptedAnswers: acceptedAnswers.length ? acceptedAnswers : null,
+              correctOrder,
+              explanation: String(fd.get('explanation')),
+              publicationStatus: pubStatus,
+            },
+            supabaseClient
+          );
           showToast(editingQuestionId ? 'Question updated.' : 'Question saved to bank.', 'success');
           editingQuestionId = null;
           draftChoiceOptions = [{ text: '' }, { text: '' }, { text: '' }, { text: '' }];
@@ -747,22 +762,25 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
         const derivedPhaseId = selectedOption?.dataset?.phaseId || (selectedLessonId ? activeQuiz.phaseId : null);
 
         try {
-          await adminUpsertAssessment({
-            id: activeQuiz.id,
-            skillId: activeQuiz.skillId,
-            courseId: activeQuiz.courseId || null,
-            phaseId: String(fd.get('quizType')) === 'course_exam' ? null : derivedPhaseId,
-            lessonId: String(fd.get('quizType')) === 'course_exam' ? null : selectedLessonId,
-            quizType: String(fd.get('quizType')),
-            title: String(fd.get('title')),
-            description: activeQuiz.description || '',
-            questionCount: fd.get('questionCount') ? Number(fd.get('questionCount')) : null,
-            secondsPerQuestion: activeQuiz.secondsPerQuestion || 20,
-            passPercent: hasPass ? Number(fd.get('passPercent') || 70) : null,
-            maxAttempts: fd.get('maxAttempts') ? Number(fd.get('maxAttempts')) : null,
-            publicationStatus: String(fd.get('publicationStatus') || 'published'),
-            shuffleQuestions: true,
-          });
+          await adminUpsertAssessment(
+            {
+              id: activeQuiz.id,
+              skillId: activeQuiz.skillId,
+              courseId: activeQuiz.courseId || null,
+              phaseId: String(fd.get('quizType')) === 'course_exam' ? null : derivedPhaseId,
+              lessonId: String(fd.get('quizType')) === 'course_exam' ? null : selectedLessonId,
+              quizType: String(fd.get('quizType')),
+              title: String(fd.get('title')),
+              description: activeQuiz.description || '',
+              questionCount: fd.get('questionCount') ? Number(fd.get('questionCount')) : null,
+              secondsPerQuestion: activeQuiz.secondsPerQuestion || 20,
+              passPercent: hasPass ? Number(fd.get('passPercent') || 70) : null,
+              maxAttempts: fd.get('maxAttempts') ? Number(fd.get('maxAttempts')) : null,
+              publicationStatus: String(fd.get('publicationStatus') || 'published'),
+              shuffleQuestions: true,
+            },
+            supabaseClient
+          );
           showToast('Assessment settings updated.', 'success');
           rerender({ silent: true });
         } catch (err) {
@@ -792,21 +810,24 @@ export async function renderAdminQuizzesPage({ currentPath, rerender }) {
         const fd = new FormData(/** @type {HTMLFormElement} */ (e.currentTarget));
         const qType = String(fd.get('quizType'));
         const passRaw = String(fd.get('passPercent') || '').trim();
-        const created = await adminUpsertAssessment({
-          skillId: String(fd.get('skillId')),
-          courseId: String(fd.get('courseId') || '') || null,
-          phaseId: qType === 'course_exam' ? null : String(fd.get('phaseId') || '') || null,
-          lessonId: qType === 'course_exam' ? null : String(fd.get('lessonId') || '') || null,
-          quizType: qType,
-          title: String(fd.get('title')),
-          description: qType === 'course_exam' ? 'Comprehensive Final Course Assessment.' : 'Administrator-authored assessment.',
-          passPercent: passRaw ? Number(passRaw) : null,
-          questionCount: fd.get('questionCount') ? Number(fd.get('questionCount')) : 20,
-          secondsPerQuestion: 20,
-          publicationStatus: 'draft',
-          maxAttempts: fd.get('maxAttempts') ? Number(fd.get('maxAttempts')) : null,
-          shuffleQuestions: true,
-        }).catch((err) => {
+        const created = await adminUpsertAssessment(
+          {
+            skillId: String(fd.get('skillId')),
+            courseId: String(fd.get('courseId') || '') || null,
+            phaseId: qType === 'course_exam' ? null : String(fd.get('phaseId') || '') || null,
+            lessonId: qType === 'course_exam' ? null : String(fd.get('lessonId') || '') || null,
+            quizType: qType,
+            title: String(fd.get('title')),
+            description: qType === 'course_exam' ? 'Comprehensive Final Course Assessment.' : 'Administrator-authored assessment.',
+            passPercent: passRaw ? Number(passRaw) : null,
+            questionCount: fd.get('questionCount') ? Number(fd.get('questionCount')) : 20,
+            secondsPerQuestion: 20,
+            publicationStatus: 'draft',
+            maxAttempts: fd.get('maxAttempts') ? Number(fd.get('maxAttempts')) : null,
+            shuffleQuestions: true,
+          },
+          supabaseClient
+        ).catch((err) => {
           showToast(err instanceof Error ? err.message : 'Unable to create assessment.', 'error');
           return null;
         });

@@ -1,4 +1,4 @@
--- 03_functions.sql (Synchronized with migrations 000005-000006, 20261122000010, and 20261123000011)
+-- 03_functions.sql (Synchronized with migrations 000005-000006, 20261122000010, 20261123000011, and 20261129000015)
 
 -- 20261121000005_progression_functions.sql
 -- Internal progression engine and authenticated learner progression RPCs.
@@ -140,8 +140,9 @@ begin
       join public.quizzes q on q.id = qa.quiz_id
       where qa.user_id = p_user_id
         and q.skill_id = p_skill_id
-        and qa.passed = true
+        and q.publication_status = 'published'
         and qa.review_status in ('auto_graded', 'reviewed', 'graded')
+        and (qa.passed = true or (q.pass_percent is null and qa.passed is null))
     )
   ) into v_any_practising;
 
@@ -273,6 +274,7 @@ begin
     select count(*) into v_req_quizzes
     from public.quizzes q
     where q.course_id = p_course_id
+      and q.publication_status = 'published'
       and (
         q.phase_id is null
         or exists (
@@ -292,6 +294,7 @@ begin
     from public.quiz_attempts qa
     join public.quizzes q on q.id = qa.quiz_id
     where q.course_id = p_course_id
+      and q.publication_status = 'published'
       and (
         q.phase_id is null
         or exists (
@@ -307,8 +310,8 @@ begin
         )
       )
       and qa.user_id = p_user_id
-      and qa.passed = true
-      and qa.review_status in ('auto_graded', 'reviewed', 'graded');
+      and qa.review_status in ('auto_graded', 'reviewed', 'graded')
+      and (qa.passed = true or (q.pass_percent is null and qa.passed is null));
 
     select count(*) into v_req_challenges
     from public.challenges c
@@ -1001,9 +1004,64 @@ create trigger trg_validate_course_publish_readiness
   before insert or update on public.courses
   for each row execute function public.trg_validate_course_publish_readiness();
 
+create or replace function public.save_quiz_draft_answers(
+  p_session_id uuid,
+  p_answers jsonb default '{}'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_profile public.profiles;
+  v_session public.quiz_sessions;
+  v_now timestamptz := now();
+begin
+  if auth.uid() is null then
+    raise exception 'Learner authentication required';
+  end if;
+
+  select * into v_profile from public.profiles where id = auth.uid();
+  if not found or v_profile.account_status <> 'active' then
+    raise exception 'Account is suspended or inactive';
+  end if;
+  if v_profile.role = 'admin' then
+    raise exception 'Learner authentication required';
+  end if;
+
+  if p_answers is not null and jsonb_typeof(p_answers) <> 'object' then
+    raise exception 'Draft answers must be a JSON object';
+  end if;
+
+  update public.quiz_sessions
+  set draft_answers = coalesce(p_answers, '{}'::jsonb)
+  where id = p_session_id
+    and user_id = auth.uid()
+    and status = 'active'
+    and completed_attempt_id is null
+  returning * into v_session;
+
+  if not found then
+    raise exception 'Active quiz session not found';
+  end if;
+
+  return jsonb_build_object(
+    'sessionId', v_session.id,
+    'savedAt', v_now
+  );
+end;
+$$;
+
+revoke all on function public.save_quiz_draft_answers(uuid, jsonb) from public, anon;
+grant execute on function public.save_quiz_draft_answers(uuid, jsonb) to authenticated;
+
+drop function if exists public.start_quiz_session(uuid, boolean);
+
 create or replace function public.start_quiz_session(
   p_quiz_id uuid,
-  p_restart_expired boolean default false
+  p_restart_expired boolean default false,
+  p_force_new boolean default false
 )
 returns jsonb
 language plpgsql
@@ -1017,6 +1075,17 @@ declare
   v_attempts_used integer := 0;
   v_now timestamptz := now();
   v_expires timestamptz := null;
+  v_duration_seconds integer := null;
+  v_pub_count integer := 0;
+  v_target_count integer := 0;
+  v_prior_ids text[] := array[]::text[];
+  v_question_order jsonb := '[]'::jsonb;
+  v_option_orders jsonb := '{}'::jsonb;
+  v_questions_json jsonb := '[]'::jsonb;
+  v_q record;
+  v_opt_len integer;
+  v_perm jsonb;
+  v_shuf_opts jsonb;
 begin
   if auth.uid() is null then
     raise exception 'Learner authentication required';
@@ -1031,7 +1100,7 @@ begin
   end if;
 
   select * into v_quiz from public.quizzes where id = p_quiz_id;
-  if not found then
+  if not found or coalesce(v_quiz.publication_status, 'published') <> 'published' then
     raise exception 'Assessment not found';
   end if;
 
@@ -1081,47 +1150,160 @@ begin
     raise exception 'Maximum number of attempts reached for this assessment';
   end if;
 
-  select * into v_session
-  from public.quiz_sessions
-  where user_id = auth.uid()
-    and quiz_id = p_quiz_id
-    and status = 'active'
-    and completed_attempt_id is null
-  order by started_at desc
-  limit 1;
+  if coalesce(p_force_new, false) then
+    update public.quiz_sessions
+    set status = 'expired'
+    where user_id = auth.uid()
+      and quiz_id = p_quiz_id
+      and status = 'active'
+      and completed_attempt_id is null;
+  else
+    select * into v_session
+    from public.quiz_sessions
+    where user_id = auth.uid()
+      and quiz_id = p_quiz_id
+      and status = 'active'
+      and completed_attempt_id is null
+    order by started_at desc
+    limit 1;
 
-  if found then
-    if v_session.expires_at is null or v_session.expires_at >= v_now then
-      return jsonb_build_object(
-        'sessionId', v_session.id,
-        'quizId', v_session.quiz_id,
-        'startedAt', v_session.started_at,
-        'expiresAt', v_session.expires_at,
-        'serverNow', v_now,
-        'expired', false
-      );
-    elsif not coalesce(p_restart_expired, false) then
-      return jsonb_build_object(
-        'sessionId', v_session.id,
-        'quizId', v_session.quiz_id,
-        'startedAt', v_session.started_at,
-        'expiresAt', v_session.expires_at,
-        'serverNow', v_now,
-        'expired', true
-      );
-    else
-      update public.quiz_sessions
-      set status = 'expired'
-      where id = v_session.id;
+    if found then
+      if jsonb_array_length(coalesce(v_session.question_order, '[]'::jsonb)) > 0 then
+        select coalesce(jsonb_agg(
+          jsonb_build_object(
+            'id', q.id,
+            'position', ord.pos,
+            'questionType', q.question_type,
+            'difficulty', q.difficulty,
+            'marks', q.marks,
+            'prompt', q.prompt,
+            'contextText', q.context_text,
+            'options', case
+              when jsonb_typeof(coalesce(v_session.option_orders -> (q.id::text), 'null'::jsonb)) = 'array'
+                   and jsonb_array_length(v_session.option_orders -> (q.id::text)) = coalesce(jsonb_array_length(q.options), 0)
+              then (
+                select coalesce(jsonb_agg(q.options -> (idx_txt::int) order by opt_ord.pos), '[]'::jsonb)
+                from jsonb_array_elements_text(v_session.option_orders -> (q.id::text)) with ordinality as opt_ord(idx_txt, pos)
+              )
+              else q.options
+            end
+          ) order by ord.pos
+        ), '[]'::jsonb)
+        into v_questions_json
+        from jsonb_array_elements_text(v_session.question_order) with ordinality as ord(qid, pos)
+        join public.questions q on q.id::text = ord.qid
+        where q.quiz_id = p_quiz_id and q.publication_status = 'published';
+      end if;
+
+      if v_session.expires_at is null or v_session.expires_at >= v_now then
+        return jsonb_build_object(
+          'sessionId', v_session.id,
+          'quizId', v_session.quiz_id,
+          'startedAt', v_session.started_at,
+          'expiresAt', v_session.expires_at,
+          'durationSeconds', v_session.duration_seconds,
+          'questionOrder', coalesce(v_session.question_order, '[]'::jsonb),
+          'optionOrders', coalesce(v_session.option_orders, '{}'::jsonb),
+          'draftAnswers', coalesce(v_session.draft_answers, '{}'::jsonb),
+          'questions', v_questions_json,
+          'serverNow', v_now,
+          'expired', false
+        );
+      elsif not coalesce(p_restart_expired, false) then
+        return jsonb_build_object(
+          'sessionId', v_session.id,
+          'quizId', v_session.quiz_id,
+          'startedAt', v_session.started_at,
+          'expiresAt', v_session.expires_at,
+          'durationSeconds', v_session.duration_seconds,
+          'questionOrder', coalesce(v_session.question_order, '[]'::jsonb),
+          'optionOrders', coalesce(v_session.option_orders, '{}'::jsonb),
+          'draftAnswers', coalesce(v_session.draft_answers, '{}'::jsonb),
+          'questions', v_questions_json,
+          'serverNow', v_now,
+          'expired', true
+        );
+      else
+        update public.quiz_sessions
+        set status = 'expired'
+        where id = v_session.id;
+      end if;
     end if;
   end if;
 
+  select count(*) into v_pub_count
+  from public.questions
+  where quiz_id = p_quiz_id and publication_status = 'published';
+
+  v_target_count := case
+    when v_quiz.question_count is not null and v_quiz.question_count > 0
+      then least(v_pub_count, v_quiz.question_count)
+    else v_pub_count
+  end;
+
+  select coalesce(array_agg(distinct k), array[]::text[])
+  into v_prior_ids
+  from public.quiz_attempts qa,
+       lateral jsonb_object_keys(coalesce(qa.answers, '{}'::jsonb)) as k
+  where qa.user_id = auth.uid() and qa.quiz_id = p_quiz_id;
+
+  for v_q in
+    select id, position, question_type, difficulty, marks, prompt, context_text, options
+    from (
+      select q.*
+      from public.questions q
+      where q.quiz_id = p_quiz_id
+        and q.publication_status = 'published'
+      order by
+        case when q.id::text = any(v_prior_ids) then 1 else 0 end asc,
+        case when coalesce(v_quiz.shuffle_questions, false) or v_quiz.question_count is not null then random() else q.position::float end asc
+      limit greatest(0, v_target_count)
+    ) selected_qs
+    order by case when coalesce(v_quiz.shuffle_questions, false) or v_quiz.question_count is not null then random() else selected_qs.position::float end asc
+  loop
+    v_question_order := v_question_order || to_jsonb(v_q.id::text);
+    v_opt_len := coalesce(jsonb_array_length(v_q.options), 0);
+
+    if v_opt_len > 1
+       and coalesce(v_quiz.shuffle_questions, false)
+       and v_q.question_type in ('multiple_choice', 'multiple_select', 'scenario', 'case_study', 'ordering') then
+      select jsonb_agg(idx order by rnd), jsonb_agg(v_q.options -> idx order by rnd)
+      into v_perm, v_shuf_opts
+      from (
+        select gs as idx, random() as rnd
+        from generate_series(0, v_opt_len - 1) as gs
+      ) sub;
+      v_option_orders := v_option_orders || jsonb_build_object(v_q.id::text, v_perm);
+    else
+      v_shuf_opts := coalesce(v_q.options, '[]'::jsonb);
+    end if;
+
+    v_questions_json := v_questions_json || jsonb_build_object(
+      'id', v_q.id,
+      'position', jsonb_array_length(v_question_order),
+      'questionType', v_q.question_type,
+      'difficulty', v_q.difficulty,
+      'marks', v_q.marks,
+      'prompt', v_q.prompt,
+      'contextText', v_q.context_text,
+      'options', v_shuf_opts
+    );
+  end loop;
+
   if v_quiz.time_limit_minutes is not null and v_quiz.time_limit_minutes > 0 then
+    v_duration_seconds := v_quiz.time_limit_minutes * 60;
     v_expires := v_now + make_interval(mins => v_quiz.time_limit_minutes);
+  else
+    v_duration_seconds := greatest(5, coalesce(v_quiz.seconds_per_question, 20)) * greatest(1, jsonb_array_length(v_question_order));
+    v_expires := v_now + make_interval(secs => v_duration_seconds);
   end if;
 
-  insert into public.quiz_sessions (user_id, quiz_id, status, started_at, expires_at)
-  values (auth.uid(), p_quiz_id, 'active', v_now, v_expires)
+  insert into public.quiz_sessions (
+    user_id, quiz_id, status, started_at, expires_at, duration_seconds, question_order, option_orders, draft_answers
+  )
+  values (
+    auth.uid(), p_quiz_id, 'active', v_now, v_expires, v_duration_seconds, v_question_order, v_option_orders, '{}'::jsonb
+  )
   returning * into v_session;
 
   return jsonb_build_object(
@@ -1129,19 +1311,28 @@ begin
     'quizId', v_session.quiz_id,
     'startedAt', v_session.started_at,
     'expiresAt', v_session.expires_at,
+    'durationSeconds', v_session.duration_seconds,
+    'questionOrder', v_session.question_order,
+    'optionOrders', v_session.option_orders,
+    'draftAnswers', v_session.draft_answers,
+    'questions', v_questions_json,
     'serverNow', v_now,
     'expired', false
   );
 end;
 $$;
 
-revoke all on function public.start_quiz_session(uuid, boolean) from public, anon;
-grant execute on function public.start_quiz_session(uuid, boolean) to authenticated;
+revoke all on function public.start_quiz_session(uuid, boolean, boolean) from public, anon;
+grant execute on function public.start_quiz_session(uuid, boolean, boolean) to authenticated;
+
+drop function if exists public.submit_quiz(uuid, jsonb, text);
 
 create or replace function public.submit_quiz(
   p_quiz_id uuid,
   p_answers jsonb,
-  p_idempotency_key text default null
+  p_idempotency_key text default null,
+  p_session_id uuid default null,
+  p_submission_mode text default 'manual'
 )
 returns jsonb
 language plpgsql
@@ -1154,13 +1345,15 @@ declare
   v_session public.quiz_sessions;
   v_q record;
   v_raw jsonb;
+  v_mapped_raw jsonb;
+  v_opt_order jsonb;
   v_raw_text text;
   v_selected integer;
   v_opt_len integer;
   v_score integer := 0;
   v_total integer := 0;
   v_pct integer := 0;
-  v_passed boolean := false;
+  v_passed boolean := null;
   v_has_manual boolean := false;
   v_review_status text := 'auto_graded';
   v_solutions_released boolean := false;
@@ -1169,12 +1362,19 @@ declare
   v_attempt_id uuid;
   v_attempt_num integer := 1;
   v_is_correct boolean;
+  v_is_unanswered boolean;
+  v_correct_count integer := 0;
+  v_incorrect_count integer := 0;
+  v_unanswered_count integer := 0;
   v_sel_sorted jsonb;
   v_exp_sorted jsonb;
   v_exp_order jsonb;
   v_clean_answers jsonb := '{}'::jsonb;
   v_idem text := nullif(trim(coalesce(p_idempotency_key, '')), '');
+  v_mode text := case when coalesce(p_submission_mode, 'manual') = 'auto_timeout' then 'auto_timeout' else 'manual' end;
   v_replay boolean := false;
+  v_now timestamptz := now();
+  v_session_qids text[] := null;
 begin
   if auth.uid() is null then
     raise exception 'Learner authentication required';
@@ -1193,7 +1393,7 @@ begin
   end if;
 
   select * into v_quiz from public.quizzes where id = p_quiz_id;
-  if not found then
+  if not found or coalesce(v_quiz.publication_status, 'published') <> 'published' then
     raise exception 'Assessment not found';
   end if;
 
@@ -1208,6 +1408,14 @@ begin
         raise exception 'Idempotency key already used for a different assessment';
       end if;
       v_replay := true;
+      select * into v_session
+      from public.quiz_sessions
+      where completed_attempt_id = v_existing.id
+      limit 1;
+      if found and jsonb_array_length(coalesce(v_session.question_order, '[]'::jsonb)) > 0 then
+        select array_agg(elem) into v_session_qids
+        from jsonb_array_elements_text(v_session.question_order) as elem;
+      end if;
     end if;
   end if;
 
@@ -1259,7 +1467,25 @@ begin
       raise exception 'Maximum number of attempts reached for this assessment';
     end if;
 
-    if v_quiz.time_limit_minutes is not null and v_quiz.time_limit_minutes > 0 then
+    if p_session_id is not null then
+      select * into v_session
+      from public.quiz_sessions
+      where id = p_session_id
+        and user_id = auth.uid()
+        and quiz_id = p_quiz_id
+        and status = 'active'
+        and completed_attempt_id is null;
+      if not found then
+        raise exception 'Active assessment session required before submitting';
+      end if;
+      if v_mode = 'manual' and v_session.expires_at is not null and v_now > (v_session.expires_at + interval '30 seconds') then
+        raise exception 'Assessment time limit exceeded for this session';
+      end if;
+      if jsonb_array_length(coalesce(v_session.question_order, '[]'::jsonb)) > 0 then
+        select array_agg(elem) into v_session_qids
+        from jsonb_array_elements_text(v_session.question_order) as elem;
+      end if;
+    elsif v_quiz.time_limit_minutes is not null and v_quiz.time_limit_minutes > 0 then
       select * into v_session
       from public.quiz_sessions
       where user_id = auth.uid()
@@ -1273,7 +1499,7 @@ begin
         raise exception 'Active assessment session required before submitting a timed assessment';
       end if;
 
-      if v_session.expires_at is not null and now() > (v_session.expires_at + interval '30 seconds') then
+      if v_mode = 'manual' and v_session.expires_at is not null and v_now > (v_session.expires_at + interval '30 seconds') then
         raise exception 'Assessment time limit exceeded for this session';
       end if;
     end if;
@@ -1283,31 +1509,80 @@ begin
     select id, position, question_type, marks, prompt, options, correct_index, answer_config, explanation
     from public.questions
     where quiz_id = p_quiz_id
-    order by position asc
+      and (
+        (v_replay and (
+          (v_session_qids is not null and id::text = any(v_session_qids))
+          or (v_session_qids is null and (publication_status = 'published' or (v_existing.answers ? (id::text))))
+        ))
+        or (not v_replay and publication_status = 'published' and (v_session_qids is null or id::text = any(v_session_qids)))
+      )
+    order by
+      case when v_session_qids is not null then array_position(v_session_qids, id::text) else position end asc,
+      position asc
   loop
     v_total := v_total + greatest(1, coalesce(v_q.marks, 1));
     if v_replay then
-      v_raw := v_existing.answers -> (v_q.id::text);
+      v_mapped_raw := v_existing.answers -> (v_q.id::text);
     else
       v_raw := p_answers -> (v_q.id::text);
+      v_opt_order := case
+        when p_session_id is not null and v_session.id is not null
+          then v_session.option_orders -> (v_q.id::text)
+        else null
+      end;
+
+      if v_raw is not null and v_opt_order is not null and jsonb_typeof(v_opt_order) = 'array' and jsonb_array_length(v_opt_order) > 0 then
+        if v_q.question_type in ('multiple_select', 'ordering') and jsonb_typeof(v_raw) = 'array' then
+          select coalesce(jsonb_agg(
+            case
+              when elem ~ '^\d+$' and elem::int >= 0 and elem::int < jsonb_array_length(v_opt_order)
+                then (v_opt_order ->> elem::int)::int
+              else -1
+            end
+          ), '[]'::jsonb)
+          into v_mapped_raw
+          from jsonb_array_elements_text(v_raw) elem;
+        elsif v_q.question_type in ('multiple_choice', 'scenario', 'case_study', 'true_false') then
+          v_raw_text := trim(coalesce(v_raw #>> '{}', ''));
+          if v_raw_text ~ '^\d+$' and v_raw_text::int >= 0 and v_raw_text::int < jsonb_array_length(v_opt_order) then
+            v_mapped_raw := to_jsonb((v_opt_order ->> v_raw_text::int)::int);
+          else
+            v_mapped_raw := to_jsonb(-1);
+          end if;
+        else
+          v_mapped_raw := v_raw;
+        end if;
+      else
+        v_mapped_raw := v_raw;
+      end if;
     end if;
+
     v_is_correct := false;
     v_opt_len := coalesce(jsonb_array_length(v_q.options), 0);
 
-    if v_raw is not null then
-      v_clean_answers := v_clean_answers || jsonb_build_object(v_q.id::text, v_raw);
+    if v_q.question_type in ('multiple_select', 'ordering') then
+      v_is_unanswered := v_mapped_raw is null or jsonb_typeof(v_mapped_raw) <> 'array' or jsonb_array_length(v_mapped_raw) = 0;
+    elsif v_q.question_type in ('fill_blank', 'short_answer', 'long_form', 'practical_submission') then
+      v_is_unanswered := v_mapped_raw is null or length(trim(coalesce(v_mapped_raw #>> '{}', ''))) = 0;
+    else
+      v_raw_text := trim(coalesce(v_mapped_raw #>> '{}', ''));
+      v_is_unanswered := v_mapped_raw is null or v_raw_text !~ '^\d+$';
+    end if;
+
+    if v_mapped_raw is not null then
+      v_clean_answers := v_clean_answers || jsonb_build_object(v_q.id::text, v_mapped_raw);
     end if;
 
     if v_q.question_type in ('short_answer', 'long_form', 'practical_submission') then
       v_has_manual := true;
     elsif v_q.question_type = 'multiple_select' then
-      if v_raw is not null and jsonb_typeof(v_raw) = 'array' then
+      if not v_is_unanswered then
         if not exists (
-          select 1 from jsonb_array_elements_text(v_raw) val
+          select 1 from jsonb_array_elements_text(v_mapped_raw) val
           where val !~ '^\d+$' or val::int < 0 or val::int >= v_opt_len
         ) then
           select coalesce(jsonb_agg(distinct val::int order by val::int), '[]'::jsonb) into v_sel_sorted
-          from jsonb_array_elements_text(v_raw) val;
+          from jsonb_array_elements_text(v_mapped_raw) val;
 
           select coalesce(jsonb_agg(distinct val::int order by val::int), '[]'::jsonb) into v_exp_sorted
           from jsonb_array_elements_text(coalesce(v_q.answer_config -> 'correctIndices', '[]'::jsonb)) val
@@ -1317,47 +1592,51 @@ begin
         end if;
       end if;
     elsif v_q.question_type = 'fill_blank' then
-      v_is_correct := exists (
-        select 1
-        from jsonb_array_elements_text(coalesce(v_q.answer_config -> 'acceptedAnswers', '[]'::jsonb)) acc
-        where lower(regexp_replace(trim(acc), '\s+', ' ', 'g')) =
-              lower(regexp_replace(trim(coalesce(v_raw #>> '{}', '')), '\s+', ' ', 'g'))
-          and trim(coalesce(v_raw #>> '{}', '')) <> ''
-      );
+      if not v_is_unanswered then
+        v_is_correct := exists (
+          select 1
+          from jsonb_array_elements_text(coalesce(v_q.answer_config -> 'acceptedAnswers', '[]'::jsonb)) acc
+          where lower(regexp_replace(trim(acc), '\s+', ' ', 'g')) =
+                lower(regexp_replace(trim(coalesce(v_mapped_raw #>> '{}', '')), '\s+', ' ', 'g'))
+            and trim(coalesce(v_mapped_raw #>> '{}', '')) <> ''
+        );
+      end if;
     elsif v_q.question_type = 'ordering' then
       v_exp_order := coalesce(v_q.answer_config -> 'correctOrder', '[]'::jsonb);
-      if v_raw is not null
-         and jsonb_typeof(v_raw) = 'array'
-         and jsonb_array_length(v_raw) = jsonb_array_length(v_exp_order)
+      if not v_is_unanswered
+         and jsonb_array_length(v_mapped_raw) = jsonb_array_length(v_exp_order)
          and jsonb_array_length(v_exp_order) >= 2 then
         v_is_correct := not exists (
           select 1
           from generate_series(0, jsonb_array_length(v_exp_order) - 1) idx
-          where (v_raw ->> idx) !~ '^\d+$'
+          where (v_mapped_raw ->> idx) !~ '^\d+$'
              or (v_exp_order ->> idx) !~ '^\d+$'
-             or (v_raw ->> idx)::int <> (v_exp_order ->> idx)::int
+             or (v_mapped_raw ->> idx)::int <> (v_exp_order ->> idx)::int
         );
       end if;
     elsif v_q.question_type = 'true_false' then
-      v_raw_text := trim(coalesce(v_raw #>> '{}', ''));
-      if v_raw_text ~ '^\d+$' then
-        v_selected := v_raw_text::integer;
+      if not v_is_unanswered then
+        v_selected := trim(coalesce(v_mapped_raw #>> '{}', ''))::integer;
         if v_selected >= 0 and v_selected < coalesce(nullif(v_opt_len, 0), 2) then
           v_is_correct := (v_selected = v_q.correct_index);
         end if;
       end if;
     else
-      v_raw_text := trim(coalesce(v_raw #>> '{}', ''));
-      if v_raw_text ~ '^\d+$' then
-        v_selected := v_raw_text::integer;
+      if not v_is_unanswered then
+        v_selected := trim(coalesce(v_mapped_raw #>> '{}', ''))::integer;
         if v_selected >= 0 and v_selected < v_opt_len then
           v_is_correct := (v_selected = v_q.correct_index);
         end if;
       end if;
     end if;
 
-    if v_is_correct then
+    if v_is_unanswered then
+      v_unanswered_count := v_unanswered_count + 1;
+    elsif v_is_correct then
+      v_correct_count := v_correct_count + 1;
       v_score := v_score + greatest(1, coalesce(v_q.marks, 1));
+    elsif v_q.question_type not in ('short_answer', 'long_form', 'practical_submission') then
+      v_incorrect_count := v_incorrect_count + 1;
     end if;
 
     v_results := v_results || jsonb_build_object(
@@ -1365,7 +1644,14 @@ begin
       'questionType', v_q.question_type,
       'marks', greatest(1, coalesce(v_q.marks, 1)),
       'earnedMarks', case when v_is_correct then greatest(1, coalesce(v_q.marks, 1)) else 0 end,
+      'submittedAnswer', v_mapped_raw,
+      'selectedIndex', case
+        when v_q.question_type in ('multiple_choice', 'true_false', 'scenario', 'case_study') and not v_is_unanswered
+          then trim(coalesce(v_mapped_raw #>> '{}', ''))::integer
+        else null
+      end,
       'isCorrect', v_is_correct,
+      'isUnanswered', v_is_unanswered,
       'pendingReview', v_q.question_type in ('short_answer', 'long_form', 'practical_submission'),
       'correctIndex', v_q.correct_index,
       'answerConfig', v_q.answer_config,
@@ -1375,7 +1661,11 @@ begin
 
   if v_replay then
     v_solutions_released := (v_existing.review_status <> 'pending_review')
-      and (v_existing.passed or (v_quiz.max_attempts is not null and v_existing.attempt_number >= v_quiz.max_attempts));
+      and (
+        v_existing.passed is true
+        or v_quiz.pass_percent is null
+        or (v_quiz.max_attempts is not null and v_existing.attempt_number >= v_quiz.max_attempts)
+      );
     if not v_solutions_released then
       select coalesce(jsonb_agg(
         (elem - 'correctIndex' - 'answerConfig' - 'explanation')
@@ -1392,6 +1682,12 @@ begin
       'total', v_existing.total,
       'percentage', v_existing.percentage,
       'passed', v_existing.passed,
+      'correctCount', coalesce(v_existing.correct_count, v_correct_count),
+      'incorrectCount', coalesce(v_existing.incorrect_count, v_incorrect_count),
+      'unansweredCount', coalesce(v_existing.unanswered_count, v_unanswered_count),
+      'submissionMode', coalesce(v_existing.submission_mode, 'manual'),
+      'startedAt', v_existing.started_at,
+      'submittedAt', coalesce(v_existing.submitted_at, v_existing.created_at),
       'reviewStatus', v_existing.review_status,
       'solutionsReleased', v_solutions_released,
       'results', v_results
@@ -1407,12 +1703,18 @@ begin
   if v_has_manual or v_quiz.requires_manual_review then
     v_review_status := 'pending_review';
     v_passed := false;
+  elsif v_quiz.pass_percent is null then
+    v_passed := null;
   else
     v_passed := v_pct >= v_quiz.pass_percent;
   end if;
 
   v_solutions_released := (v_review_status <> 'pending_review')
-    and (v_passed or (v_quiz.max_attempts is not null and v_attempt_num >= v_quiz.max_attempts));
+    and (
+      v_passed is true
+      or v_quiz.pass_percent is null
+      or (v_quiz.max_attempts is not null and v_attempt_num >= v_quiz.max_attempts)
+    );
 
   if not v_solutions_released then
     select coalesce(jsonb_agg(
@@ -1424,10 +1726,14 @@ begin
   end if;
 
   insert into public.quiz_attempts (
-    user_id, quiz_id, course_id, attempt_number, answers, score, total, percentage, passed, review_status, idempotency_key
+    user_id, quiz_id, course_id, attempt_number, answers, score, total, percentage, passed,
+    correct_count, incorrect_count, unanswered_count, submission_mode, started_at, submitted_at,
+    review_status, idempotency_key
   )
   values (
-    auth.uid(), p_quiz_id, v_quiz.course_id, v_attempt_num, v_clean_answers, v_score, v_total, v_pct, v_passed, v_review_status, v_idem
+    auth.uid(), p_quiz_id, v_quiz.course_id, v_attempt_num, v_clean_answers, v_score, v_total, v_pct, v_passed,
+    v_correct_count, v_incorrect_count, v_unanswered_count, v_mode, coalesce(v_session.started_at, v_now), v_now,
+    v_review_status, v_idem
   )
   on conflict (user_id, idempotency_key) do nothing
   returning id into v_attempt_id;
@@ -1445,7 +1751,7 @@ begin
     where id = v_session.id;
   end if;
 
-  if v_passed then
+  if v_passed is true or (v_quiz.pass_percent is null and v_review_status <> 'pending_review') then
     perform public.recompute_user_skill_level(auth.uid(), v_quiz.skill_id);
     if v_quiz.course_id is not null then
       perform public.evaluate_course_and_skill_progression(auth.uid(), v_quiz.course_id);
@@ -1460,6 +1766,12 @@ begin
     'total', v_total,
     'percentage', v_pct,
     'passed', v_passed,
+    'correctCount', v_correct_count,
+    'incorrectCount', v_incorrect_count,
+    'unansweredCount', v_unanswered_count,
+    'submissionMode', v_mode,
+    'startedAt', coalesce(v_session.started_at, v_now),
+    'submittedAt', v_now,
     'reviewStatus', v_review_status,
     'solutionsReleased', v_solutions_released,
     'results', v_results
@@ -1467,8 +1779,8 @@ begin
 end;
 $$;
 
-revoke all on function public.submit_quiz(uuid, jsonb, text) from public, anon;
-grant execute on function public.submit_quiz(uuid, jsonb, text) to authenticated;
+revoke all on function public.submit_quiz(uuid, jsonb, text, uuid, text) from public, anon;
+grant execute on function public.submit_quiz(uuid, jsonb, text, uuid, text) to authenticated;
 
 create or replace function public.submit_challenge_evidence(
   p_challenge_id uuid,
@@ -1861,6 +2173,8 @@ as $$
 declare
   v_att public.quiz_attempts;
   v_quiz public.quizzes;
+  v_session public.quiz_sessions;
+  v_session_qids text[] := null;
   v_q record;
   v_raw jsonb;
   v_raw_text text;
@@ -1873,7 +2187,7 @@ declare
   v_total integer := 0;
   v_score integer := 0;
   v_pct integer := 0;
-  v_passed boolean := false;
+  v_passed boolean := null;
   v_manual_raw text;
   v_manual_val integer := 0;
   v_clean_manual jsonb := '{}'::jsonb;
@@ -1905,10 +2219,20 @@ begin
     raise exception 'Assessment not found';
   end if;
 
+  select * into v_session
+  from public.quiz_sessions
+  where completed_attempt_id = v_att.id
+  limit 1;
+  if found and jsonb_array_length(coalesce(v_session.question_order, '[]'::jsonb)) > 0 then
+    select array_agg(elem) into v_session_qids
+    from jsonb_array_elements_text(v_session.question_order) as elem;
+  end if;
+
   for v_q in
     select id, position, question_type, marks, options, correct_index, answer_config
     from public.questions
     where quiz_id = v_att.quiz_id
+      and (v_session_qids is null or id::text = any(v_session_qids))
     order by position asc
   loop
     v_total := v_total + greatest(1, coalesce(v_q.marks, 1));
@@ -1996,7 +2320,10 @@ begin
   if v_total > 0 then
     v_pct := round((v_score::numeric / v_total::numeric) * 100);
   end if;
-  v_passed := v_pct >= v_quiz.pass_percent;
+  v_passed := case
+    when v_quiz.pass_percent is null then null
+    else v_pct >= v_quiz.pass_percent
+  end;
 
   update public.quiz_attempts
   set score = v_score,
@@ -2040,6 +2367,8 @@ $$;
 revoke all on function public.admin_get_quiz_questions(uuid) from public, anon;
 grant execute on function public.admin_get_quiz_questions(uuid) to authenticated;
 
+drop function if exists public.admin_upsert_question(uuid, uuid, integer, text, jsonb, integer, text, text, text, integer, text, jsonb);
+
 create or replace function public.admin_upsert_question(
   p_id uuid,
   p_quiz_id uuid,
@@ -2052,7 +2381,8 @@ create or replace function public.admin_upsert_question(
   p_difficulty text default 'medium',
   p_marks integer default 1,
   p_context_text text default '',
-  p_answer_config jsonb default '{}'::jsonb
+  p_answer_config jsonb default '{}'::jsonb,
+  p_publication_status text default 'published'
 )
 returns public.questions
 language plpgsql
@@ -2066,6 +2396,7 @@ declare
   v_marks integer := coalesce(p_marks, 1);
   v_opts jsonb := coalesce(p_options, '[]'::jsonb);
   v_cfg jsonb := coalesce(p_answer_config, '{}'::jsonb);
+  v_pub_status text := coalesce(nullif(trim(p_publication_status), ''), 'published');
   v_opt_len integer;
   v_bad_idx boolean;
   v_ord_len integer;
@@ -2090,6 +2421,10 @@ begin
 
   if v_diff not in ('easy', 'medium', 'hard') then
     raise exception 'Invalid difficulty: %', v_diff;
+  end if;
+
+  if v_pub_status not in ('published', 'draft', 'archived') then
+    raise exception 'Invalid publication status: %', v_pub_status;
   end if;
 
   if v_marks < 1 or v_marks > 100 then
@@ -2182,7 +2517,8 @@ begin
         options = v_opts,
         correct_index = greatest(0, coalesce(p_correct_index, 0)),
         answer_config = v_cfg,
-        explanation = coalesce(p_explanation, '')
+        explanation = coalesce(p_explanation, ''),
+        publication_status = v_pub_status
     where id = p_id and quiz_id = p_quiz_id
     returning * into v_row;
 
@@ -2201,7 +2537,7 @@ begin
   end if;
 
   insert into public.questions (
-    quiz_id, position, question_type, difficulty, marks, prompt, context_text, options, correct_index, answer_config, explanation
+    quiz_id, position, question_type, difficulty, marks, prompt, context_text, options, correct_index, answer_config, explanation, publication_status
   )
   values (
     p_quiz_id,
@@ -2214,7 +2550,8 @@ begin
     v_opts,
     greatest(0, coalesce(p_correct_index, 0)),
     v_cfg,
-    coalesce(p_explanation, '')
+    coalesce(p_explanation, ''),
+    v_pub_status
   )
   returning * into v_row;
 
@@ -2222,8 +2559,8 @@ begin
 end;
 $$;
 
-revoke all on function public.admin_upsert_question(uuid, uuid, integer, text, jsonb, integer, text, text, text, integer, text, jsonb) from public, anon;
-grant execute on function public.admin_upsert_question(uuid, uuid, integer, text, jsonb, integer, text, text, text, integer, text, jsonb) to authenticated;
+revoke all on function public.admin_upsert_question(uuid, uuid, integer, text, jsonb, integer, text, text, text, integer, text, jsonb, text) from public, anon;
+grant execute on function public.admin_upsert_question(uuid, uuid, integer, text, jsonb, integer, text, text, text, integer, text, jsonb, text) to authenticated;
 
 create or replace function public.admin_delete_question(
   p_quiz_id uuid,

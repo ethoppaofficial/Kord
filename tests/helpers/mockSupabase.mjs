@@ -185,7 +185,10 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
         quiz_type: q.quizType || 'phase',
         title: q.title,
         description: q.description || '',
-        pass_percent: q.passPercent || 70,
+        pass_percent: q.passPercent === null ? null : (q.passPercent ?? 70),
+        question_count: q.questionCount ?? null,
+        seconds_per_question: q.secondsPerQuestion ?? 20,
+        publication_status: q.publicationStatus || 'published',
         time_limit_minutes: q.timeLimitMinutes ?? null,
         max_attempts: q.maxAttempts ?? null,
         shuffle_questions: Boolean(q.shuffleQuestions),
@@ -210,6 +213,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
             ...(Array.isArray(priv.correctOrder) ? { correctOrder: priv.correctOrder } : {}),
           },
           explanation: priv.explanation || '',
+          publication_status: qs.publicationStatus || 'published',
         });
       }
     }
@@ -447,8 +451,15 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
       if (!enrollment) return;
 
       const courseAssessments = tables.quizzes
-        .filter((q) => q.course_id === courseId)
-        .map((q) => ({ id: q.id, skillId: q.skill_id, title: q.title, courseId: q.course_id }));
+        .filter((q) => q.course_id === courseId && (q.publication_status || 'published') === 'published')
+        .map((q) => ({
+          id: q.id,
+          skillId: q.skill_id,
+          title: q.title,
+          courseId: q.course_id,
+          passPercent: q.pass_percent ?? null,
+          publicationStatus: q.publication_status || 'published',
+        }));
       const courseChallenges = tables.challenges
         .filter((ch) => ch.course_id === courseId)
         .map((ch) => ({
@@ -546,22 +557,21 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
               (e.course_id === courseId && summary.practicalApproved)) &&
             skillCourses.some((sc) => sc.id === e.course_id)
         );
-        const skillQuizIds = new Set(
-          tables.quizzes
-            .filter(
-              (q) =>
-                q.skill_id === sid ||
-                skillCourses.some((sc) => sc.id === q.course_id)
-            )
-            .map((q) => q.id)
+        const publishedSkillQuizzes = tables.quizzes.filter(
+          (q) =>
+            (q.publication_status || 'published') === 'published' &&
+            (q.skill_id === sid || skillCourses.some((sc) => sc.id === q.course_id))
         );
-        const anyPassedQuiz = tables.quiz_attempts.some(
-          (qa) =>
-            qa.user_id === userId &&
-            skillQuizIds.has(qa.quiz_id) &&
-            qa.passed &&
-            qa.review_status !== 'pending_review'
-        );
+        const skillQuizById = new Map(publishedSkillQuizzes.map((q) => [q.id, q]));
+        const anyPassedQuiz = tables.quiz_attempts.some((qa) => {
+          if (qa.user_id !== userId) return false;
+          const qObj = skillQuizById.get(qa.quiz_id);
+          if (!qObj) return false;
+          if (!['auto_graded', 'reviewed', 'graded'].includes(qa.review_status || 'auto_graded')) {
+            return false;
+          }
+          return qa.passed === true || (qObj.pass_percent == null && qa.passed === null);
+        });
         const anyCompletedLesson = tables.lesson_progress.some(
           (lp) =>
             lp.user_id === userId &&
@@ -667,7 +677,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
         if (selectCols.includes('questions(')) {
           cloned.questions = tables.questions
             .filter((q) => q.quiz_id === cloned.id)
-            .map((q) => ({ id: q.id }));
+            .map((q) => ({ id: q.id, publication_status: q.publication_status || 'published' }));
         }
       } else if (table === 'quiz_attempts') {
         if (selectCols.includes('profiles!quiz_attempts_user_id_fkey')) {
@@ -1132,18 +1142,129 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           return { data: entry, error: null };
         }
 
+        if (fn === 'save_quiz_draft_answers') {
+          const user = requireActiveUser();
+          const session = tables.quiz_sessions.find(
+            (s) =>
+              s.id === params.p_session_id &&
+              s.user_id === user.id &&
+              s.status === 'active' &&
+              !s.completed_attempt_id
+          );
+          if (!session) return { data: null, error: { message: 'Active quiz session not found.' } };
+          session.draft_answers = params.p_answers || {};
+          return {
+            data: { sessionId: session.id, savedAt: new Date().toISOString() },
+            error: null,
+          };
+        }
+
         if (fn === 'start_quiz_session') {
           const user = requireActiveUser();
           const quiz = tables.quizzes.find((q) => q.id === params.p_quiz_id);
-          if (!quiz) return { data: null, error: { message: 'Assessment not found.' } };
+          if (!quiz || (quiz.publication_status || 'published') !== 'published') {
+            return { data: null, error: { message: 'Assessment not found.' } };
+          }
+
+          if (params.p_force_new) {
+            tables.quiz_sessions.forEach((s) => {
+              if (s.user_id === user.id && s.quiz_id === quiz.id && s.status === 'active' && !s.completed_attempt_id) {
+                s.status = 'expired';
+              }
+            });
+          } else {
+            const existing = tables.quiz_sessions
+              .filter((s) => s.user_id === user.id && s.quiz_id === quiz.id && s.status === 'active' && !s.completed_attempt_id)
+              .sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)))[0];
+            if (existing) {
+              const isExpired = Boolean(existing.expires_at && new Date(existing.expires_at).getTime() < Date.now());
+              if (!isExpired || !params.p_restart_expired) {
+                const orderedQs = (existing.question_order || [])
+                  .map((/** @type {string} */ qid, /** @type {number} */ idx) => {
+                    const qRow = tables.questions.find(
+                      (q) => q.id === qid && q.quiz_id === quiz.id && (q.publication_status || 'published') === 'published'
+                    );
+                    if (!qRow) return null;
+                    const perm = existing.option_orders?.[qRow.id];
+                    const opts = Array.isArray(perm) && perm.length === (qRow.options || []).length
+                      ? perm.map((origIdx) => qRow.options[origIdx])
+                      : (qRow.options || []);
+                    return {
+                      id: qRow.id,
+                      position: idx + 1,
+                      questionType: qRow.question_type || 'multiple_choice',
+                      difficulty: qRow.difficulty || 'medium',
+                      marks: Number(qRow.marks || 1),
+                      prompt: qRow.prompt,
+                      contextText: qRow.context_text || '',
+                      options: opts,
+                    };
+                  })
+                  .filter(Boolean);
+                return {
+                  data: {
+                    sessionId: existing.id,
+                    quizId: quiz.id,
+                    startedAt: existing.started_at,
+                    expiresAt: existing.expires_at,
+                    durationSeconds: existing.duration_seconds,
+                    questionOrder: existing.question_order || [],
+                    optionOrders: existing.option_orders || {},
+                    draftAnswers: existing.draft_answers || {},
+                    questions: orderedQs,
+                    serverNow: new Date().toISOString(),
+                    expired: isExpired,
+                  },
+                  error: null,
+                };
+              }
+              existing.status = 'expired';
+            }
+          }
+
+          const pubQuestions = tables.questions
+            .filter((q) => q.quiz_id === quiz.id && (q.publication_status || 'published') === 'published')
+            .sort((a, b) => Number(a.position) - Number(b.position));
+          const targetCount =
+            quiz.question_count && Number(quiz.question_count) > 0
+              ? Math.min(pubQuestions.length, Number(quiz.question_count))
+              : pubQuestions.length;
+          const selected = pubQuestions.slice(0, targetCount);
+          const questionOrder = selected.map((q) => q.id);
+          /** @type {Record<string, number[]>} */
+          const optionOrders = {};
+          const questionsPayload = selected.map((q, idx) => {
+            const opts = Array.isArray(q.options) ? q.options.slice() : [];
+            if (opts.length > 1 && quiz.shuffle_questions && ['multiple_choice', 'multiple_select', 'scenario', 'case_study', 'ordering'].includes(q.question_type || 'multiple_choice')) {
+              optionOrders[q.id] = opts.map((/** @type {unknown} */ _, /** @type {number} */ i) => i);
+            }
+            return {
+              id: q.id,
+              position: idx + 1,
+              questionType: q.question_type || 'multiple_choice',
+              difficulty: q.difficulty || 'medium',
+              marks: Number(q.marks || 1),
+              prompt: q.prompt,
+              contextText: q.context_text || '',
+              options: opts,
+            };
+          });
+          const durationSeconds =
+            quiz.time_limit_minutes && Number(quiz.time_limit_minutes) > 0
+              ? Number(quiz.time_limit_minutes) * 60
+              : Math.max(5, Number(quiz.seconds_per_question || 20)) * Math.max(1, selected.length);
+          const nowIso = new Date().toISOString();
           const session = {
             id: nextId('qs'),
             user_id: user.id,
             quiz_id: quiz.id,
-            started_at: new Date().toISOString(),
-            expires_at: quiz.time_limit_minutes
-              ? new Date(Date.now() + quiz.time_limit_minutes * 60000).toISOString()
-              : null,
+            started_at: nowIso,
+            expires_at: new Date(Date.now() + durationSeconds * 1000).toISOString(),
+            duration_seconds: durationSeconds,
+            question_order: questionOrder,
+            option_orders: optionOrders,
+            draft_answers: {},
+            completed_attempt_id: null,
             status: 'active',
           };
           tables.quiz_sessions.push(session);
@@ -1153,6 +1274,12 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
               quizId: quiz.id,
               startedAt: session.started_at,
               expiresAt: session.expires_at,
+              durationSeconds: session.duration_seconds,
+              questionOrder: session.question_order,
+              optionOrders: session.option_orders,
+              draftAnswers: session.draft_answers,
+              questions: questionsPayload,
+              serverNow: nowIso,
               expired: false,
             },
             error: null,
@@ -1162,7 +1289,9 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
         if (fn === 'submit_quiz') {
           const user = requireActiveUser();
           const quiz = tables.quizzes.find((q) => q.id === params.p_quiz_id);
-          if (!quiz) return { data: null, error: { message: 'Assessment not found.' } };
+          if (!quiz || (quiz.publication_status || 'published') !== 'published') {
+            return { data: null, error: { message: 'Assessment not found.' } };
+          }
           if (quiz.course_id) {
             const enr = tables.course_enrollments.find(
               (e) => e.user_id === user.id && e.course_id === quiz.course_id
@@ -1179,9 +1308,39 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
             return { data: existingIdem.payload_cache, error: null };
           }
 
-          const qList = tables.questions
-            .filter((q) => q.quiz_id === quiz.id)
-            .sort((a, b) => Number(a.position) - Number(b.position));
+          const activeSession = params.p_session_id
+            ? tables.quiz_sessions.find(
+                (s) =>
+                  s.id === params.p_session_id &&
+                  s.user_id === user.id &&
+                  s.quiz_id === quiz.id &&
+                  s.status === 'active' &&
+                  !s.completed_attempt_id
+              )
+            : null;
+          if (params.p_session_id && !activeSession) {
+            return { data: null, error: { message: 'Active assessment session required before submitting.' } };
+          }
+
+          const sessionQids =
+            activeSession && Array.isArray(activeSession.question_order) && activeSession.question_order.length > 0
+              ? activeSession.question_order
+              : null;
+
+          let qList = tables.questions
+            .filter(
+              (q) =>
+                q.quiz_id === quiz.id &&
+                (q.publication_status || 'published') === 'published' &&
+                (!sessionQids || sessionQids.includes(q.id))
+            );
+          if (sessionQids) {
+            const posMap = new Map(sessionQids.map((/** @type {string} */ id, /** @type {number} */ idx) => [id, idx]));
+            qList = qList.sort((a, b) => (posMap.get(a.id) ?? 0) - (posMap.get(b.id) ?? 0));
+          } else {
+            qList = qList.sort((a, b) => Number(a.position) - Number(b.position));
+          }
+
           /** @type {Record<string, any>} */
           const answerKeys = {};
           const domainQuestions = qList.map((q) => {
@@ -1206,12 +1365,13 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
               id: quiz.id,
               skillId: quiz.skill_id,
               title: quiz.title,
-              passPercent: quiz.pass_percent,
+              passPercent: quiz.pass_percent ?? null,
               requiresManualReview: quiz.requires_manual_review,
             },
             questions: domainQuestions,
             answerKeysByQuestionId: answerKeys,
             answersMap: params.p_answers || {},
+            optionOrders: activeSession?.option_orders || null,
           });
 
           const prevCount = tables.quiz_attempts.filter(
@@ -1220,7 +1380,9 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           const attemptNumber = prevCount + 1;
           const maxAttempts = quiz.max_attempts ? Number(quiz.max_attempts) : null;
           const exhausted = Boolean(maxAttempts && attemptNumber >= maxAttempts);
-          const solutionsReleased = graded.passed || exhausted;
+          const solutionsReleased =
+            !graded.hasManualItems &&
+            (graded.passed === true || quiz.pass_percent == null || exhausted);
 
           const safeResults = graded.results.map((r) =>
             solutionsReleased
@@ -1233,6 +1395,9 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
                 }
           );
 
+          const submittedAt = new Date().toISOString();
+          const startedAt = activeSession?.started_at || submittedAt;
+          const submissionMode = params.p_submission_mode === 'auto_timeout' ? 'auto_timeout' : 'manual';
           const attemptId = nextId('qa');
           const attemptRow = {
             id: attemptId,
@@ -1245,19 +1410,33 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
             total: graded.total,
             percentage: graded.percentage,
             passed: graded.passed,
+            correct_count: graded.correctCount,
+            incorrect_count: graded.incorrectCount,
+            unanswered_count: graded.unansweredCount,
+            submission_mode: submissionMode,
+            started_at: startedAt,
+            submitted_at: submittedAt,
             review_status: graded.hasManualItems ? 'pending_review' : 'auto_graded',
             manual_scores: {},
             manual_feedback: '',
             idempotency_key: params.p_idempotency_key,
-            created_at: new Date().toISOString(),
+            created_at: submittedAt,
             payload_cache: /** @type {any} */ (null),
           };
           const responsePayload = {
             attemptId,
+            quizId: quiz.id,
+            attemptNumber,
             score: graded.score,
             total: graded.total,
             percentage: graded.percentage,
             passed: graded.passed,
+            correctCount: graded.correctCount,
+            incorrectCount: graded.incorrectCount,
+            unansweredCount: graded.unansweredCount,
+            submissionMode,
+            startedAt,
+            submittedAt,
             hasManualItems: graded.hasManualItems,
             reviewStatus: attemptRow.review_status,
             solutionsReleased,
@@ -1265,6 +1444,11 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           };
           attemptRow.payload_cache = responsePayload;
           tables.quiz_attempts.push(attemptRow);
+
+          if (activeSession) {
+            activeSession.status = 'completed';
+            activeSession.completed_attempt_id = attemptId;
+          }
 
           if (quiz.course_id) {
             recomputeUserProgressForCourse(user.id, quiz.course_id);
@@ -1299,6 +1483,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
               marks: Number(params.p_marks || 1),
               context_text: params.p_context_text || '',
               answer_config: params.p_answer_config || {},
+              publication_status: params.p_publication_status || 'published',
             };
             tables.questions.push(row);
           } else {
@@ -1313,6 +1498,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
               marks: Number(params.p_marks || row.marks),
               context_text: params.p_context_text || '',
               answer_config: params.p_answer_config || {},
+              publication_status: params.p_publication_status || row.publication_status || 'published',
             });
           }
           return { data: structuredClone(row), error: null };
@@ -1332,7 +1518,14 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           const attempt = tables.quiz_attempts.find((a) => a.id === params.p_attempt_id);
           if (!attempt) return { data: null, error: { message: 'Attempt not found.' } };
           const quiz = tables.quizzes.find((q) => q.id === attempt.quiz_id);
-          const qList = tables.questions.filter((q) => q.quiz_id === attempt.quiz_id);
+          const linkedSession = tables.quiz_sessions.find((s) => s.completed_attempt_id === attempt.id);
+          const sessionQids =
+            linkedSession && Array.isArray(linkedSession.question_order) && linkedSession.question_order.length > 0
+              ? new Set(linkedSession.question_order)
+              : null;
+          const qList = tables.questions.filter(
+            (q) => q.quiz_id === attempt.quiz_id && (!sessionQids || sessionQids.has(q.id))
+          );
           const manualScores = params.p_manual_scores || {};
           const total = qList.reduce((acc, q) => acc + Number(q.marks || 1), 0) || 10;
           const score = Object.values(manualScores).reduce(
@@ -1345,7 +1538,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           attempt.score = score;
           attempt.total = total;
           attempt.percentage = pct;
-          attempt.passed = pct >= Number(quiz?.pass_percent || 70);
+          attempt.passed = quiz?.pass_percent == null ? null : pct >= Number(quiz.pass_percent);
           attempt.review_status = 'reviewed';
           attempt.reviewed_by = user.id;
           attempt.reviewed_at = new Date().toISOString();
@@ -1366,7 +1559,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
                 )
             );
             const newLevel = computeSkillLevelFromEvidence({
-              hasPassedQuiz: attempt.passed,
+              hasPassedQuiz: attempt.passed === true || (quiz?.pass_percent == null && attempt.passed === null),
               hasApprovedSubmission: hasApprovedSub,
               hasCourseActivity: false,
               publishedCourseCount: tables.courses.filter(

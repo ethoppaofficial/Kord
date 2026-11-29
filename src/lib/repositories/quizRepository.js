@@ -40,7 +40,7 @@ export async function listAllQuizzes(clientOverride = supabase) {
   const { data, error } = await client
     .from('quizzes')
     .select(
-      'id, skill_id, course_id, phase_id, lesson_id, quiz_type, title, description, pass_percent, time_limit_minutes, question_count, seconds_per_question, publication_status, max_attempts'
+      'id, skill_id, course_id, phase_id, lesson_id, quiz_type, title, description, pass_percent, time_limit_minutes, publication_status, max_attempts'
     );
   if (error) throw error;
   return (data || []).map((q) => ({
@@ -54,8 +54,6 @@ export async function listAllQuizzes(clientOverride = supabase) {
     description: q.description,
     passPercent: q.pass_percent ?? null,
     timeLimitMinutes: q.time_limit_minutes,
-    questionCount: q.question_count ?? null,
-    secondsPerQuestion: q.seconds_per_question ?? 20,
     publicationStatus: q.publication_status || 'published',
     maxAttempts: q.max_attempts,
   }));
@@ -96,7 +94,7 @@ export async function getUserAllQuizAttempts(userId, clientOverride = supabase) 
   const { data, error } = await client
     .from('quiz_attempts')
     .select(
-      'id, user_id, quiz_id, course_id, attempt_number, score, total, percentage, passed, correct_count, incorrect_count, unanswered_count, submission_mode, started_at, submitted_at, review_status, manual_feedback, created_at'
+      'id, user_id, quiz_id, course_id, attempt_number, score, total, percentage, passed, review_status, manual_feedback, created_at'
     )
     .eq('user_id', userId)
     .order('created_at', { ascending: false });
@@ -311,15 +309,13 @@ export async function adminListAllQuizzes(clientOverride = supabase) {
   const { data, error } = await client
     .from('quizzes')
     .select(
-      '*, skills!quizzes_skill_id_fkey(title, slug), courses!quizzes_course_id_fkey(title, slug), questions(id, publication_status)'
+      'id, skill_id, course_id, phase_id, lesson_id, quiz_type, title, description, pass_percent, time_limit_minutes, question_count, seconds_per_question, publication_status, max_attempts, shuffle_questions, requires_manual_review, skills!quizzes_skill_id_fkey(title, slug), courses!quizzes_course_id_fkey(title, slug)'
     )
     .order('title');
   if (error) throw error;
   return (data || []).map((q) => {
     const skillRel = Array.isArray(q.skills) ? q.skills[0] || null : q.skills || null;
     const courseRel = Array.isArray(q.courses) ? q.courses[0] || null : q.courses || null;
-    const rawQs = Array.isArray(q.questions) ? q.questions : [];
-    const publishedBankCount = rawQs.filter((/** @type {any} */ x) => (x.publication_status || 'published') === 'published').length;
     return {
       id: q.id,
       skillId: q.skill_id,
@@ -337,8 +333,6 @@ export async function adminListAllQuizzes(clientOverride = supabase) {
       maxAttempts: q.max_attempts,
       shuffleQuestions: Boolean(q.shuffle_questions),
       requiresManualReview: Boolean(q.requires_manual_review),
-      totalBankCount: rawQs.length,
-      publishedBankCount,
       skillTitle: skillRel?.title || 'Skill',
       courseTitle: courseRel?.title || '',
     };
@@ -351,14 +345,16 @@ export async function adminListAllQuizzes(clientOverride = supabase) {
  */
 export async function adminUpsertAssessment(payload, clientOverride = supabase) {
   const client = requireSupabaseClient(clientOverride);
+  const rawPass = /** @type {unknown} */ (payload.passPercent);
   const resolvedPassPercent =
-    payload.passPercent === null || payload.passPercent === undefined || payload.passPercent === ''
+    rawPass === null || rawPass === undefined || String(rawPass).trim() === ''
       ? null
-      : Number(payload.passPercent);
+      : Number(rawPass);
+  const rawQCount = /** @type {unknown} */ (payload.questionCount);
   const resolvedQuestionCount =
-    payload.questionCount === null || payload.questionCount === undefined || payload.questionCount === ''
+    rawQCount === null || rawQCount === undefined || String(rawQCount).trim() === ''
       ? null
-      : Math.max(1, Number(payload.questionCount));
+      : Math.max(1, Number(rawQCount));
   const resolvedStatus = payload.publicationStatus || 'published';
 
   if (payload.id && resolvedStatus === 'published' && resolvedQuestionCount !== null) {

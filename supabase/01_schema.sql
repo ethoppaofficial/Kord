@@ -1,4 +1,4 @@
--- 01_schema.sql (Synchronized with migrations 000001-000002 and 20261123000011)
+-- 01_schema.sql (Synchronized with migrations 000001-000002, 20261123000011, and 20261129000015)
 
 -- 20261121000001_extensions_and_schema.sql
 -- Ordered base schema migration for Kord (idempotent, non-destructive).
@@ -187,7 +187,10 @@ create table if not exists public.quizzes (
   quiz_type text not null check (quiz_type in ('knowledge_check', 'phase', 'skill_check', 'course_exam')),
   title text not null,
   description text not null default '',
-  pass_percent integer not null default 70,
+  pass_percent integer default 70,
+  question_count integer,
+  seconds_per_question integer not null default 20,
+  publication_status text not null default 'published',
   time_limit_minutes integer,
   max_attempts integer,
   shuffle_questions boolean not null default false,
@@ -199,6 +202,10 @@ alter table public.quizzes add column if not exists time_limit_minutes integer;
 alter table public.quizzes add column if not exists max_attempts integer;
 alter table public.quizzes add column if not exists shuffle_questions boolean not null default false;
 alter table public.quizzes add column if not exists requires_manual_review boolean not null default false;
+alter table public.quizzes add column if not exists question_count integer;
+alter table public.quizzes add column if not exists seconds_per_question integer not null default 20;
+alter table public.quizzes add column if not exists publication_status text not null default 'published';
+alter table public.quizzes alter column pass_percent drop not null;
 
 create table if not exists public.questions (
   id uuid primary key default gen_random_uuid(),
@@ -218,13 +225,15 @@ create table if not exists public.questions (
   options jsonb not null default '[]'::jsonb,
   correct_index integer not null default 0 check (correct_index >= 0),
   answer_config jsonb not null default '{}'::jsonb,
-  explanation text not null default ''
+  explanation text not null default '',
+  publication_status text not null default 'published'
 );
 alter table public.questions add column if not exists question_type text not null default 'multiple_choice';
 alter table public.questions add column if not exists difficulty text not null default 'medium';
 alter table public.questions add column if not exists marks integer not null default 1;
 alter table public.questions add column if not exists context_text text not null default '';
 alter table public.questions add column if not exists answer_config jsonb not null default '{}'::jsonb;
+alter table public.questions add column if not exists publication_status text not null default 'published';
 
 create table if not exists public.challenges (
   id uuid primary key default gen_random_uuid(),
@@ -329,7 +338,13 @@ create table if not exists public.quiz_attempts (
   score integer not null,
   total integer not null,
   percentage integer not null,
-  passed boolean not null,
+  passed boolean,
+  correct_count integer,
+  incorrect_count integer,
+  unanswered_count integer,
+  submission_mode text,
+  started_at timestamptz,
+  submitted_at timestamptz,
   review_status text not null default 'auto_graded' check (review_status in ('auto_graded', 'pending_review', 'reviewed', 'graded')),
   manual_scores jsonb not null default '{}'::jsonb,
   manual_feedback text not null default '',
@@ -346,6 +361,13 @@ alter table public.quiz_attempts add column if not exists manual_scores jsonb no
 alter table public.quiz_attempts add column if not exists manual_feedback text not null default '';
 alter table public.quiz_attempts add column if not exists reviewed_by uuid references public.profiles(id) on delete set null;
 alter table public.quiz_attempts add column if not exists reviewed_at timestamptz;
+alter table public.quiz_attempts add column if not exists correct_count integer;
+alter table public.quiz_attempts add column if not exists incorrect_count integer;
+alter table public.quiz_attempts add column if not exists unanswered_count integer;
+alter table public.quiz_attempts add column if not exists submission_mode text;
+alter table public.quiz_attempts add column if not exists started_at timestamptz;
+alter table public.quiz_attempts add column if not exists submitted_at timestamptz;
+alter table public.quiz_attempts alter column passed drop not null;
 
 create table if not exists public.submissions (
   id uuid primary key default gen_random_uuid(),
@@ -410,9 +432,17 @@ create table if not exists public.quiz_sessions (
   status text not null default 'active' check (status in ('active', 'completed', 'expired')),
   started_at timestamptz not null default now(),
   expires_at timestamptz,
+  duration_seconds integer,
+  question_order jsonb not null default '[]'::jsonb,
+  option_orders jsonb not null default '{}'::jsonb,
+  draft_answers jsonb not null default '{}'::jsonb,
   completed_attempt_id uuid references public.quiz_attempts(id) on delete set null,
   created_at timestamptz not null default now()
 );
+alter table public.quiz_sessions add column if not exists duration_seconds integer;
+alter table public.quiz_sessions add column if not exists question_order jsonb not null default '[]'::jsonb;
+alter table public.quiz_sessions add column if not exists option_orders jsonb not null default '{}'::jsonb;
+alter table public.quiz_sessions add column if not exists draft_answers jsonb not null default '{}'::jsonb;
 
 create table if not exists public.admin_audit_logs (
   id uuid primary key default gen_random_uuid(),
@@ -465,7 +495,23 @@ do $$
 begin
   alter table public.quizzes drop constraint if exists quizzes_pass_percent_check;
   alter table public.quizzes add constraint quizzes_pass_percent_check
-    check (pass_percent between 1 and 100);
+    check (pass_percent is null or pass_percent between 1 and 100);
+
+  alter table public.quizzes drop constraint if exists quizzes_question_count_check;
+  alter table public.quizzes add constraint quizzes_question_count_check
+    check (question_count is null or question_count >= 1);
+
+  alter table public.quizzes drop constraint if exists quizzes_seconds_per_question_check;
+  alter table public.quizzes add constraint quizzes_seconds_per_question_check
+    check (seconds_per_question between 5 and 600);
+
+  alter table public.quizzes drop constraint if exists quizzes_publication_status_check;
+  alter table public.quizzes add constraint quizzes_publication_status_check
+    check (publication_status in ('published', 'draft', 'archived'));
+
+  alter table public.questions drop constraint if exists questions_publication_status_check;
+  alter table public.questions add constraint questions_publication_status_check
+    check (publication_status in ('published', 'draft', 'archived'));
 
   alter table public.quiz_attempts drop constraint if exists quiz_attempts_review_status_check;
   alter table public.quiz_attempts add constraint quiz_attempts_review_status_check
@@ -479,6 +525,18 @@ begin
       and total >= 0
       and percentage between 0 and 100
     );
+
+  alter table public.quiz_attempts drop constraint if exists quiz_attempts_counts_check;
+  alter table public.quiz_attempts add constraint quiz_attempts_counts_check
+    check (
+      (correct_count is null or correct_count >= 0)
+      and (incorrect_count is null or incorrect_count >= 0)
+      and (unanswered_count is null or unanswered_count >= 0)
+    );
+
+  alter table public.quiz_attempts drop constraint if exists quiz_attempts_submission_mode_check;
+  alter table public.quiz_attempts add constraint quiz_attempts_submission_mode_check
+    check (submission_mode is null or submission_mode in ('manual', 'auto_timeout'));
 
   alter table public.challenges drop constraint if exists challenges_scores_check;
   alter table public.challenges add constraint challenges_scores_check
@@ -520,7 +578,9 @@ create index if not exists idx_lesson_resources_lesson on public.lesson_resource
 create index if not exists idx_activities_phase on public.activities(phase_id, position);
 create index if not exists idx_quizzes_course on public.quizzes(course_id);
 create index if not exists idx_quizzes_skill on public.quizzes(skill_id);
+create index if not exists idx_quizzes_pub_status on public.quizzes(publication_status);
 create index if not exists idx_questions_quiz on public.questions(quiz_id, position);
+create index if not exists idx_questions_quiz_pub on public.questions(quiz_id, publication_status, position);
 create index if not exists idx_challenges_course on public.challenges(course_id);
 create index if not exists idx_challenges_skill on public.challenges(skill_id);
 create index if not exists idx_course_enrollments_user on public.course_enrollments(user_id, status);

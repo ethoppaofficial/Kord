@@ -25,7 +25,7 @@ import { showToast } from '../../components/Toast.js';
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderMySkillsPage({ session, rerender }) {
+export async function renderMySkillsPage({ session, rerender, supabaseClient }) {
   if (!session?.user) {
     return { html: '', bind() {} };
   }
@@ -42,16 +42,16 @@ export async function renderMySkillsPage({ session, rerender }) {
     submissions,
     userSkills,
   ] = await Promise.all([
-    listSkills(),
-    listAllCourses({ includeDrafts: false }),
-    listAllQuizzes(),
-    listAllChallenges(),
-    getCourseEnrollments(userId),
-    getLessonProgress(userId),
-    getActivityProgress(userId),
-    getUserAllQuizAttempts(userId),
-    getUserSubmissions(userId),
-    getUserSkills(userId),
+    listSkills({ client: supabaseClient }),
+    listAllCourses({ includeDrafts: false, client: supabaseClient }),
+    listAllQuizzes(supabaseClient),
+    listAllChallenges(supabaseClient),
+    getCourseEnrollments(userId, supabaseClient),
+    getLessonProgress(userId, undefined, supabaseClient),
+    getActivityProgress(userId, null, supabaseClient),
+    getUserAllQuizAttempts(userId, supabaseClient),
+    getUserSubmissions(userId, null, supabaseClient),
+    getUserSkills(userId, supabaseClient),
   ]);
 
   /** @type {Record<string, import('../../types/kord.d.ts').CourseProgressSummary>} */
@@ -258,7 +258,7 @@ export async function renderMySkillsPage({ session, rerender }) {
         const selectEl = /** @type {HTMLSelectElement | null} */ (root.querySelector('#declare-select'));
         const skillId = selectEl?.value || '';
         try {
-          await declareUserSkill(userId, skillId);
+          await declareUserSkill(userId, skillId, supabaseClient);
           showToast('Skill declared! Enroll in its courses to advance your level.', 'success');
           rerender({ silent: true });
         } catch (err) {

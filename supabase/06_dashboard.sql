@@ -1,4 +1,4 @@
--- 06_dashboard.sql (Synchronized with migrations 000008, 20261122000010, and 20261123000011)
+-- 06_dashboard.sql (Synchronized with migrations 000008, 20261122000010, 20261123000011, and 20261129000015)
 
 -- Hardened unified dashboard RPC returning full learner metrics, enrolled courses, and real study time series.
 
@@ -160,6 +160,7 @@ begin
         select count(*)
         from public.quizzes q
         where q.course_id = c.id
+          and q.publication_status = 'published'
           and (q.phase_id is null or exists (select 1 from public.phases p where p.id = q.phase_id and p.publication_status = 'published'))
           and (q.lesson_id is null or exists (select 1 from public.lessons l where l.id = q.lesson_id and l.publication_status = 'published'))
       )::int as req_quizzes,
@@ -168,10 +169,11 @@ begin
         from public.quiz_attempts qa
         join public.quizzes q on q.id = qa.quiz_id
         where q.course_id = c.id
+          and q.publication_status = 'published'
           and (q.phase_id is null or exists (select 1 from public.phases p where p.id = q.phase_id and p.publication_status = 'published'))
           and (q.lesson_id is null or exists (select 1 from public.lessons l where l.id = q.lesson_id and l.publication_status = 'published'))
           and qa.user_id = v_uid
-          and qa.passed = true
+          and (qa.passed = true or (q.pass_percent is null and qa.passed is null))
           and qa.review_status in ('auto_graded', 'reviewed', 'graded')
       )::int as passed_quizzes,
       (
