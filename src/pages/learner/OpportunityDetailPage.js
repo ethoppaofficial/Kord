@@ -73,7 +73,6 @@ export async function renderOpportunityDetailPage({ params, session }) {
                 ? opp.location
                 : `${opp.location} · ${opp.workMode}`
             )}</span>
-            ${opp.isSample ? `<span class="status-tag status-amber">Sample listing</span>` : ''}
           </div>
         </div>
 
@@ -307,14 +306,24 @@ export async function renderOpportunityDetailPage({ params, session }) {
             <p style="font-size:14px; color:var(--color-text-secondary);">
               ${escapeHtml(opp.summary)}
             </p>
-            <div>
-              <a href="${escapeHtml(opp.applyUrl || 'https://example.org/apply')}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
-                Apply on original listing ${icon('externalLink', 14)}
-              </a>
-            </div>
-            <p style="font-size:12px; color:var(--color-text-muted);">
-              Opens the employer's page in a new tab. Never pay anyone to get a job.
-            </p>
+            ${
+              opp.applyUrl
+                ? `
+                  <div>
+                    <a href="${escapeHtml(opp.applyUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+                      Apply on original listing ${icon('externalLink', 14)}
+                    </a>
+                  </div>
+                  <p style="font-size:12px; color:var(--color-text-muted);">
+                    Opens the employer's page in a new tab. Never pay anyone to get a job.
+                  </p>
+                `
+                : `
+                  <p style="font-size:13px; color:var(--color-text-muted);">
+                    External application link has not been provided for this listing yet.
+                  </p>
+                `
+            }
           </section>
         </aside>
       </div>

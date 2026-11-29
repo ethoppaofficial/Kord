@@ -765,7 +765,7 @@ export function renderSimplifiedLessonView(
 
       <!-- E. Summary and Assessment -->
       ${
-        hasSummary || hasQuestions || linkedQuizzesHtml
+        hasSummary || linkedQuizzesHtml
           ? `
         <section class="lesson-section lesson-summary-section" aria-labelledby="${escapeHtml(assessmentScopeId)}-summary-heading">
           <h2 id="${escapeHtml(assessmentScopeId)}-summary-heading" class="lesson-section-heading">Summary and assessment</h2>
@@ -779,48 +779,6 @@ export function renderSimplifiedLessonView(
               ? `<ul class="lesson-takeaways-list">
                   ${article.takeaways.map((tk) => `<li>${renderFormattedInlineText(tk)}</li>`).join('')}
                 </ul>`
-              : ''
-          }
-
-          ${
-            hasQuestions
-              ? `
-            <div class="lesson-assessment-block" data-lesson-assessment="${escapeHtml(assessmentScopeId)}">
-              <h3 class="lesson-assessment-heading">Check your understanding (${article.assessmentQuestions.length} ${article.assessmentQuestions.length === 1 ? 'question' : 'questions'})</h3>
-              <p class="lesson-assessment-hint">Select one answer for each question, then submit to review your score and explanations.</p>
-              <form class="lesson-assessment-form" data-assessment-form="${escapeHtml(assessmentScopeId)}">
-                ${article.assessmentQuestions
-                  .map(
-                    (q, qIdx) => `
-                  <fieldset class="lesson-question-item" data-question-index="${qIdx}">
-                    <legend class="lesson-question-prompt">
-                      <span class="mono-num">${qIdx + 1}.</span> ${renderFormattedInlineText(q.prompt)}
-                    </legend>
-                    <div class="lesson-question-options">
-                      ${q.options
-                        .map(
-                          (opt, oIdx) => `
-                        <label class="quiz-option lesson-question-option">
-                          <input type="radio" name="assess_${escapeHtml(assessmentScopeId)}_q_${qIdx}" value="${oIdx}" />
-                          <span>${renderFormattedInlineText(opt)}</span>
-                        </label>
-                      `
-                        )
-                        .join('')}
-                    </div>
-                    <div class="lesson-question-feedback" data-q-feedback="${qIdx}" hidden></div>
-                  </fieldset>
-                `
-                  )
-                  .join('')}
-                <div class="lesson-assessment-actions">
-                  <button type="submit" class="btn btn-primary btn-sm">Submit answers</button>
-                  <button type="button" class="btn btn-secondary btn-sm" data-reset-assessment hidden>Try again</button>
-                  <span class="lesson-assessment-score" data-assessment-summary hidden></span>
-                </div>
-              </form>
-            </div>
-          `
               : ''
           }
 
@@ -886,83 +844,7 @@ export function renderSimplifiedLessonView(
  * @param {Array<{ id: string; prompt: string; options: string[]; correctIndex: number; explanation: string }>} questions
  * @param {string} [assessmentScopeId]
  */
-export function bindSimplifiedLessonAssessment(root, questions, assessmentScopeId = 'lesson') {
-  const form = /** @type {HTMLFormElement | null} */ (
-    root.querySelector(`[data-assessment-form="${assessmentScopeId}"]`)
-  );
-  if (!form || !Array.isArray(questions) || questions.length === 0) return;
-
-  const summaryEl = /** @type {HTMLElement | null} */ (form.querySelector('[data-assessment-summary]'));
-  const resetBtn = /** @type {HTMLButtonElement | null} */ (form.querySelector('[data-reset-assessment]'));
-
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-
-    /** @type {number[]} */
-    const chosenIndices = [];
-    for (let i = 0; i < questions.length; i += 1) {
-      const checked = /** @type {HTMLInputElement | null} */ (
-        form.querySelector(`input[name="assess_${assessmentScopeId}_q_${i}"]:checked`)
-      );
-      if (!checked) {
-        if (summaryEl) {
-          summaryEl.hidden = false;
-          summaryEl.style.color = 'var(--color-amber)';
-          summaryEl.textContent = `Please answer question ${i + 1} before submitting.`;
-        }
-        return;
-      }
-      chosenIndices.push(Number(checked.value));
-    }
-
-    let correctCount = 0;
-    questions.forEach((q, qIdx) => {
-      const selectedIdx = chosenIndices[qIdx];
-      const isCorrect = selectedIdx === Number(q.correctIndex);
-      if (isCorrect) correctCount += 1;
-
-      const feedbackEl = /** @type {HTMLElement | null} */ (
-        form.querySelector(`[data-q-feedback="${qIdx}"]`)
-      );
-      if (feedbackEl) {
-        feedbackEl.hidden = false;
-        feedbackEl.className = `lesson-question-feedback ${isCorrect ? 'is-correct' : 'is-incorrect'}`;
-        const label = isCorrect ? 'Correct' : 'Not quite';
-        const explanation = q.explanation
-          ? q.explanation
-          : isCorrect
-            ? 'Well reasoned.'
-            : 'Review the main lesson section above and try again.';
-        feedbackEl.innerHTML = `<strong>${label}:</strong> ${escapeHtml(explanation)}`;
-      }
-    });
-
-    if (summaryEl) {
-      summaryEl.hidden = false;
-      const pct = Math.round((correctCount / questions.length) * 100);
-      summaryEl.style.color = correctCount === questions.length ? 'var(--color-green)' : 'var(--color-navy)';
-      summaryEl.textContent = `Score: ${correctCount} of ${questions.length} correct (${pct}%)`;
-    }
-    if (resetBtn) {
-      resetBtn.hidden = false;
-    }
-  });
-
-  resetBtn?.addEventListener('click', () => {
-    form.reset();
-    form.querySelectorAll('[data-q-feedback]').forEach((el) => {
-      const box = /** @type {HTMLElement} */ (el);
-      box.hidden = true;
-      box.textContent = '';
-      box.className = 'lesson-question-feedback';
-    });
-    if (summaryEl) {
-      summaryEl.hidden = true;
-      summaryEl.textContent = '';
-    }
-    resetBtn.hidden = true;
-  });
-
+export function bindSimplifiedLessonAssessment(root, questions = [], assessmentScopeId = 'lesson') {
   // Video fallback instructions toggle
   root.querySelectorAll('[data-video-fallback-toggle]').forEach((node) => {
     const btn = /** @type {HTMLElement} */ (node);
@@ -974,6 +856,23 @@ export function bindSimplifiedLessonAssessment(root, questions, assessmentScopeI
         helpEl.style.display = helpEl.style.display === 'none' ? 'block' : 'none';
       }
     });
+  });
+
+  const form = /** @type {HTMLFormElement | null} */ (
+    root.querySelector(`[data-assessment-form="${assessmentScopeId}"]`)
+  );
+  if (!form || !Array.isArray(questions) || questions.length === 0) return;
+
+  const summaryEl = /** @type {HTMLElement | null} */ (form.querySelector('[data-assessment-summary]'));
+  const resetBtn = /** @type {HTMLButtonElement | null} */ (form.querySelector('[data-reset-assessment]'));
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (summaryEl) {
+      summaryEl.hidden = false;
+      summaryEl.textContent = 'Assessments run on their dedicated assessment page.';
+    }
+    if (resetBtn) resetBtn.hidden = true;
   });
 }
 
@@ -1151,27 +1050,6 @@ export function validateLessonPublishReadiness(lessonPayload) {
     errors.push('A concise lesson summary is required before publishing.');
   }
 
-  const validQuestions = article.assessmentQuestions.filter(
-    (q) =>
-      q.prompt.length >= 5 &&
-      !hasPlaceholderText(q.prompt) &&
-      q.options.length >= 2 &&
-      Number.isInteger(q.correctIndex) &&
-      q.correctIndex >= 0 &&
-      q.correctIndex < q.options.length &&
-      q.explanation.length >= 5
-  );
-  const assessmentOk =
-    article.assessmentQuestions.length >= 1 &&
-    validQuestions.length === article.assessmentQuestions.length;
-  if (!assessmentOk) {
-    errors.push(
-      'Include at least 1 complete assessment question (3–5 recommended) with 2+ answer options, a selected correct answer, and a post-submission explanation.'
-    );
-  } else if (article.assessmentQuestions.length < 3 || article.assessmentQuestions.length > 5) {
-    warnings.push('3–5 assessment questions are recommended per lesson.');
-  }
-
   return {
     valid: errors.length === 0,
     errors,
@@ -1183,7 +1061,6 @@ export function validateLessonPublishReadiness(lessonPayload) {
       { key: 'main', label: 'Main lesson content', ok: mainOk },
       { key: 'practical', label: 'Practical application', ok: practicalOk },
       { key: 'summary', label: 'Summary', ok: summaryOk },
-      { key: 'assessment', label: 'Assessment questions', ok: assessmentOk },
     ],
   };
 }

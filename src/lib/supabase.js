@@ -1,55 +1,27 @@
 import { createClient } from '@supabase/supabase-js';
 
-function detectNodeTestRuntime() {
-  try {
-    if (import.meta.env?.MODE === 'test') {
-      return true;
-    }
-    const nodeProcess = typeof globalThis !== 'undefined' ? globalThis.process : undefined;
-    return Boolean(
-      nodeProcess?.env &&
-        (nodeProcess.env.NODE_TEST_CONTEXT || nodeProcess.env.NODE_ENV === 'test')
-    );
-  } catch {
-    return false;
-  }
-}
-
 /**
- * @param {{ env?: Record<string, unknown>; isNodeTest?: boolean }} [opts]
+ * @param {{ env?: Record<string, unknown> }} [opts]
  */
 export function resolveSupabaseRuntimeConfig({
   env = import.meta.env || {},
-  isNodeTest = detectNodeTestRuntime(),
 } = {}) {
   const supabaseUrl = String(env?.VITE_SUPABASE_URL || '').trim();
   const supabaseAnonKey = String(env?.VITE_SUPABASE_ANON_KEY || '').trim();
   const hasSupabaseEnv = Boolean(supabaseUrl && supabaseAnonKey);
-  const isProdBuild = Boolean(env?.PROD) && !isNodeTest;
-  const allowDemoMode = String(env?.VITE_ALLOW_DEMO_MODE || '').toLowerCase() === 'true';
+  const isProdBuild = Boolean(env?.PROD);
 
-  const isDemoMode = hasSupabaseEnv
-    ? false
-    : isNodeTest
-      ? true
-      : !isProdBuild && allowDemoMode;
-
-  let supabaseConfigError = null;
-  if (!hasSupabaseEnv && isProdBuild) {
-    supabaseConfigError =
-      'Supabase configuration is required in production. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY before deploying.';
-  } else if (!hasSupabaseEnv && !isDemoMode) {
-    supabaseConfigError =
-      'Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment, or set VITE_ALLOW_DEMO_MODE=true for local development.';
-  }
+  const supabaseConfigError = hasSupabaseEnv
+    ? null
+    : isProdBuild
+      ? 'Supabase configuration is required in production. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY before deploying.'
+      : 'Supabase configuration is required. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment.';
 
   return {
     supabaseUrl,
     supabaseAnonKey,
     hasSupabaseEnv,
     isProdBuild,
-    allowDemoMode,
-    isDemoMode,
     supabaseConfigError,
   };
 }
@@ -58,7 +30,6 @@ const runtimeConfig = resolveSupabaseRuntimeConfig();
 
 export const hasSupabaseEnv = runtimeConfig.hasSupabaseEnv;
 export const isProdBuild = runtimeConfig.isProdBuild;
-export const isDemoMode = runtimeConfig.isDemoMode;
 export const supabaseConfigError = runtimeConfig.supabaseConfigError;
 
 const APPROVED_LOCAL_ORIGINS = [
@@ -172,5 +143,19 @@ export const supabase = hasSupabaseEnv
       },
     })
   : null;
+
+/**
+ * @param {import('../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ * @returns {import('@supabase/supabase-js').SupabaseClient}
+ */
+export function requireSupabaseClient(clientOverride = supabase) {
+  if (!clientOverride) {
+    throw new Error(
+      supabaseConfigError ||
+        'Supabase configuration is required. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment.'
+    );
+  }
+  return /** @type {import('@supabase/supabase-js').SupabaseClient} */ (clientOverride);
+}
 
 

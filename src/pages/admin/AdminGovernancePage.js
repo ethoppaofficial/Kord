@@ -14,6 +14,7 @@ let userStatusFilter = 'all';
 let userSearchQuery = '';
 let auditTableFilter = 'all';
 let auditReasonNote = '';
+let selectedInspectUserId = '';
 
 registerSessionCleanup(() => {
   activeGovTab = 'users';
@@ -21,6 +22,7 @@ registerSessionCleanup(() => {
   userSearchQuery = '';
   auditTableFilter = 'all';
   auditReasonNote = '';
+  selectedInspectUserId = '';
 });
 
 /** @param {unknown} obj */
@@ -63,6 +65,10 @@ export async function renderAdminGovernancePage({ currentPath, session, rerender
 
   const suspendedCount = users.filter((u) => u.accountStatus === 'suspended').length;
   const adminCount = users.filter((u) => u.role === 'admin').length;
+
+  const inspectedUser = selectedInspectUserId
+    ? users.find((u) => u.id === selectedInspectUserId) || null
+    : null;
 
   const innerHtml = `
     <div class="page-header">
@@ -124,6 +130,56 @@ export async function renderAdminGovernancePage({ currentPath, session, rerender
       </div>
 
       ${
+        inspectedUser
+          ? `
+        <section class="user-detail-panel" id="admin-user-detail-panel" aria-label="Selected user details">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--color-blue); text-transform:uppercase; letter-spacing:0.04em;">User Details</div>
+              <h2 style="font-size:1.1rem; margin-top:2px;">${escapeHtml(inspectedUser.fullName || inspectedUser.firstName || 'Name unavailable')}</h2>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-close-user-detail>Close</button>
+          </div>
+          <div class="user-detail-grid">
+            <div class="user-detail-item">
+              <div class="user-detail-label">Name</div>
+              <div class="user-detail-value">${escapeHtml(inspectedUser.fullName || inspectedUser.firstName || 'Not provided')}</div>
+            </div>
+            <div class="user-detail-item">
+              <div class="user-detail-label">Email</div>
+              <div class="user-detail-value">${escapeHtml(inspectedUser.email || 'Email unavailable')}</div>
+            </div>
+            <div class="user-detail-item">
+              <div class="user-detail-label">Account status</div>
+              <div class="user-detail-value" style="margin-top:6px;">
+                ${renderStatusBadge(inspectedUser.accountStatus === 'suspended' ? 'suspended' : 'active')}
+              </div>
+            </div>
+            <div class="user-detail-item">
+              <div class="user-detail-label">Role</div>
+              <div class="user-detail-value">${escapeHtml(inspectedUser.role === 'admin' ? 'Administrator' : 'Learner')}</div>
+            </div>
+            <div class="user-detail-item">
+              <div class="user-detail-label">User ID</div>
+              <div class="user-detail-value mono-num">${escapeHtml(inspectedUser.id || 'Unavailable')}</div>
+            </div>
+            ${
+              inspectedUser.createdAt
+                ? `
+              <div class="user-detail-item">
+                <div class="user-detail-label">Joined</div>
+                <div class="user-detail-value">${formatDateTime(inspectedUser.createdAt)}</div>
+              </div>
+            `
+                : ''
+            }
+          </div>
+        </section>
+      `
+          : ''
+      }
+
+      ${
         filteredUsers.length === 0
           ? renderEmptyState({
               title: 'No matching accounts',
@@ -138,12 +194,27 @@ export async function renderAdminGovernancePage({ currentPath, session, rerender
                 const isAdminAccount = u.role === 'admin';
                 const nextStatus = u.accountStatus === 'suspended' ? 'active' : 'suspended';
                 const locked = isSelf || isAdminAccount;
+                const isSelected = selectedInspectUserId === u.id;
+                const displayName = u.fullName || u.firstName || u.email || 'User';
                 return `
                   <div class="divider-row" style="align-items:center; flex-wrap:wrap; gap:12px;">
                     <div style="flex:1; min-width:220px;">
-                      <div style="font-weight:700; color:var(--color-navy);">${escapeHtml(u.fullName || u.email)}</div>
+                      <div>
+                        <button
+                          type="button"
+                          class="gov-user-trigger"
+                          data-inspect-user="${escapeHtml(u.id)}"
+                          aria-expanded="${isSelected ? 'true' : 'false'}"
+                        >
+                          ${escapeHtml(displayName)}
+                        </button>
+                      </div>
                       <div class="meta-line" style="margin-top:2px;">
-                        <span>${escapeHtml(u.email)}</span>
+                        <button
+                          type="button"
+                          class="gov-user-email-btn"
+                          data-inspect-user="${escapeHtml(u.id)}"
+                        >${escapeHtml(u.email || 'Email unavailable')}</button>
                         <span class="meta-sep">·</span>
                         <span>Role: ${escapeHtml(u.role)}</span>
                         ${u.createdAt ? `<span class="meta-sep">·</span><span>Joined ${formatDateTime(u.createdAt)}</span>` : ''}
@@ -259,6 +330,20 @@ export async function renderAdminGovernancePage({ currentPath, session, rerender
 
       root.querySelector('#audit-table-filter')?.addEventListener('change', (e) => {
         auditTableFilter = /** @type {HTMLSelectElement} */ (e.target).value;
+        rerender({ silent: true });
+      });
+
+      root.querySelectorAll('[data-inspect-user]').forEach((node) => {
+        const btn = /** @type {HTMLElement} */ (node);
+        btn.addEventListener('click', () => {
+          const targetId = btn.dataset.inspectUser || '';
+          selectedInspectUserId = selectedInspectUserId === targetId ? '' : targetId;
+          rerender({ silent: true });
+        });
+      });
+
+      root.querySelector('[data-close-user-detail]')?.addEventListener('click', () => {
+        selectedInspectUserId = '';
         rerender({ silent: true });
       });
 

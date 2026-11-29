@@ -1,8 +1,8 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resetDemoState, getDemoState, updateDemoState } from '../src/lib/demo/demoStore.js';
-import { createAuthService, signUp, signIn, signOut } from '../src/lib/repositories/authRepository.js';
+import { createCurriculumTestDatabase } from './helpers/mockSupabase.mjs';
+import { createAuthService } from '../src/lib/repositories/authRepository.js';
 import {
   enrollInCourse,
   getCourseEnrollments,
@@ -22,13 +22,14 @@ import {
 import { getUserSkills } from '../src/lib/repositories/skillsRepository.js';
 import { getCourseBySlug, adminUpsertCourse } from '../src/lib/repositories/contentRepository.js';
 import { listRankedOpportunities } from '../src/lib/repositories/opportunityRepository.js';
-import { normalizeDashboardPayload } from '../src/dashboard/dashboardData.js';
+import { getDashboardData, normalizeDashboardPayload } from '../src/dashboard/dashboardData.js';
 import { gradeAssessmentAttempt } from '../src/lib/assessmentEngine.js';
 import { computeOverallSkillCourseProgress } from '../src/lib/progressionEngine.js';
 import { validateSubmissionForm } from '../src/lib/validators.js';
-import { createCatalogSkills } from '../src/lib/demo/catalogSkillsSeed.js';
+import { createCatalogSkills } from '../src/lib/curriculum/catalogSkillsSeed.js';
 import { resolveSkillCover, resolveSkillCoverSpec } from '../src/lib/skillCovers.js';
 import { renderSkillCard } from '../src/components/Common.js';
+import { requireSupabaseClient } from '../src/lib/supabase.js';
 
 /** @typedef {import('../src/types/kord.d.ts').AppSupabaseClient} AppSupabaseClient */
 /** @typedef {import('../src/types/kord.d.ts').Course} Course */
@@ -36,13 +37,18 @@ import { renderSkillCard } from '../src/components/Common.js';
 /** @typedef {import('../src/types/kord.d.ts').Quiz} Quiz */
 /** @typedef {import('../src/types/kord.d.ts').QuizQuestion} QuizQuestion */
 
+/** @type {ReturnType<typeof createCurriculumTestDatabase>} */
+let db;
+
 beforeEach(() => {
   globalThis.localStorage.clear();
   globalThis.sessionStorage.clear();
-  resetDemoState();
+  db = createCurriculumTestDatabase({ seedCurriculum: true });
 });
 
-test('authRepository fails closed when profile row is missing, query fails, or role is unexpected; demo signUp never grants admin', async () => {
+test('authRepository fails closed when profile row is missing, query fails, or role is unexpected; signUp never grants admin', async () => {
+  assert.throws(() => requireSupabaseClient(null), /Supabase configuration is required/i);
+
   const fakeUser = { id: 'u-1', email: 'ethoppaofficial@gmail.com', user_metadata: { full_name: 'Admin' } };
 
   /**
@@ -76,44 +82,37 @@ test('authRepository fails closed when profile row is missing, query fails, or r
       },
     }));
 
-  // Missing profile (PGRST116) must fail closed
   const missingAuth = createAuthService({
     supabaseClient: makeMockSupabase({ data: null, error: { code: 'PGRST116', message: 'No rows' } }),
-    isDemo: false,
   });
   assert.equal(await missingAuth.getCurrentSession(), null);
 
-  // Database 500 error must fail closed
   const errAuth = createAuthService({
     supabaseClient: makeMockSupabase({ data: null, error: { status: 500, message: 'Internal Error' } }),
-    isDemo: false,
   });
   assert.equal(await errAuth.getCurrentSession(), null);
 
-  // Invalid role string must fail closed
   const badRoleAuth = createAuthService({
     supabaseClient: makeMockSupabase({
       data: { id: 'u-1', email: 'x@y.com', first_name: 'X', full_name: 'X Y', role: 'superadmin' },
       error: null,
     }),
-    isDemo: false,
   });
   assert.equal(await badRoleAuth.getCurrentSession(), null);
 
-  // Valid learner role succeeds
   const okAuth = createAuthService({
     supabaseClient: makeMockSupabase({
       data: { id: 'u-1', email: 'x@y.com', first_name: 'X', full_name: 'X Y', role: 'learner' },
       error: null,
     }),
-    isDemo: false,
   });
   const okSession = await okAuth.getCurrentSession();
   assert.ok(okSession);
   assert.equal(okSession.user.role, 'learner');
 
-  // Demo signUp unconditionally creates learner (never admin even for admin email pattern)
-  const signedUp = await signUp({
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const signedUp = await auth.signUp({
     firstName: 'Test',
     lastName: 'User',
     email: 'ethoppaofficial.alias@gmail.com',
@@ -131,7 +130,6 @@ test('validateSubmissionForm and submitChallengeEvidence enforce allowedEvidence
     maxFileSizeMb: 5,
   };
 
-  // Disallowed repo_url rejected
   const repoErrs = validateSubmissionForm({
     repoUrl: 'https://github.com/u/repo',
     explanation: 'Submitted GitHub repo on a screenshot-only assignment.',
@@ -139,7 +137,6 @@ test('validateSubmissionForm and submitChallengeEvidence enforce allowedEvidence
   });
   assert.match(repoErrs.repoUrl, /Repository links are not listed/i);
 
-  // Disallowed written text rejected
   const textErrs = validateSubmissionForm({
     evidenceUrl: 'https://example.com/live',
     submissionText: 'Attempted written text deliverable on a screenshot challenge.',
@@ -148,7 +145,6 @@ test('validateSubmissionForm and submitChallengeEvidence enforce allowedEvidence
   });
   assert.match(textErrs.submissionText, /Written text deliverables are not accepted/i);
 
-  // PDF on screenshot-only challenge rejected even if MIME allowed
   const pdfErrs = validateSubmissionForm({
     file: { name: 'doc.pdf', type: 'application/pdf', size: 1024 },
     explanation: 'Valid explanation longer than twenty characters.',
@@ -156,54 +152,58 @@ test('validateSubmissionForm and submitChallengeEvidence enforce allowedEvidence
   });
   assert.match(pdfErrs.file, /category is not accepted/i);
 
-  // Cross-challenge idempotency key reuse fails in demo submitChallengeEvidence
-  const learner = await signUp({
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const learner = await auth.signUp({
     firstName: 'Idem',
     lastName: 'Tester',
     email: 'idem.tester@example.com',
     password: 'password123',
   });
   assert.ok(learner);
-  const chList = getDemoState().challenges.filter((c) => !c.courseId);
-  const cA = chList[0] || getDemoState().challenges[0];
-  const cB = chList[1] || getDemoState().challenges[1];
-  updateDemoState((draft) => {
-    const c1 = draft.challenges.find((x) => x.id === cA.id);
-    const c2 = draft.challenges.find((x) => x.id === cB.id);
-    if (c1) c1.courseId = null;
-    if (c2) c2.courseId = null;
-    return draft;
-  });
 
-  const firstSub = await submitChallengeEvidence({
-    userId: learner.user.id,
-    challengeId: cA.id,
-    evidenceUrl: 'https://example.com/a',
-    explanation: 'Submitting first deliverable with unique idempotency key.',
-    idempotencyKey: 'shared-sub-key',
-  });
+  const cA = db.tables.challenges[0];
+  const cB = db.tables.challenges[1];
+  assert.ok(cA && cB);
+
+  const firstSub = await submitChallengeEvidence(
+    {
+      userId: learner.user.id,
+      challengeId: cA.id,
+      evidenceUrl: 'https://example.com/a',
+      explanation: 'Submitting first deliverable with unique idempotency key.',
+      idempotencyKey: 'shared-sub-key',
+    },
+    client
+  );
   await assert.rejects(
     () =>
-      adminReviewSubmission({
-        submissionId: firstSub.id,
-        reviewerId: learner.user.id,
-        status: 'approved',
-        rubricScores: {},
-        rubricTotal: 20,
-        rubricMax: 20,
-        feedback: 'Unauthorized learner review attempt',
-      }),
+      adminReviewSubmission(
+        {
+          submissionId: firstSub.id,
+          reviewerId: learner.user.id,
+          status: 'approved',
+          rubricScores: {},
+          rubricTotal: 20,
+          rubricMax: 20,
+          feedback: 'Unauthorized learner review attempt',
+        },
+        client
+      ),
     /Administrator authorization required/i
   );
   await assert.rejects(
     () =>
-      submitChallengeEvidence({
-        userId: learner.user.id,
-        challengeId: cB.id,
-        evidenceUrl: 'https://example.com/b',
-        explanation: 'Submitting second deliverable reusing same idempotency key.',
-        idempotencyKey: 'shared-sub-key',
-      }),
+      submitChallengeEvidence(
+        {
+          userId: learner.user.id,
+          challengeId: cB.id,
+          evidenceUrl: 'https://example.com/b',
+          explanation: 'Submitting second deliverable reusing same idempotency key.',
+          idempotencyKey: 'shared-sub-key',
+        },
+        client
+      ),
     /different challenge/i
   );
 });
@@ -219,7 +219,6 @@ test('assessmentEngine strictly validates ordering & multiple_select indices wit
     'q-ord': { correctOrder: [2, 0, 1] },
   };
 
-  // Out-of-range extra index [0, 99, 2] must NOT pass
   const badRes = gradeAssessmentAttempt({
     quiz,
     questions,
@@ -232,7 +231,6 @@ test('assessmentEngine strictly validates ordering & multiple_select indices wit
   assert.equal(badRes.score, 0);
   assert.equal(badRes.passed, false);
 
-  // Valid answers pass
   const okRes = gradeAssessmentAttempt({
     quiz,
     questions,
@@ -246,43 +244,37 @@ test('assessmentEngine strictly validates ordering & multiple_select indices wit
   assert.equal(okRes.passed, true);
 });
 
-test('Demo progression prevents false demonstrated on 0-challenge courses and recalculates downward cleanly', async () => {
-  const skillId = getDemoState().skills[0].id;
-  updateDemoState((draft) => {
-    draft.courses.push(/** @type {Course} */ (/** @type {unknown} */ ({
-      id: 'course-theory-demo',
-      skillId,
-      associatedSkillIds: [skillId],
-      slug: 'course-theory-demo',
-      title: 'Theory Demo Course',
-      publicationStatus: 'published',
-      completionRules: {
-        requireAllRequiredLessons: true,
-        requireAllActivities: false,
-        requireAllAssessments: false,
-        requireChallengeSubmission: false,
-        requireChallengeApproval: false,
+test('Course progression prevents false demonstrated on 0-challenge courses and recalculates downward cleanly', async () => {
+  const skillId = db.tables.skills[0].id;
+  const theoryCourse = /** @type {Course} */ (/** @type {unknown} */ ({
+    id: 'course-theory-only',
+    skillId,
+    associatedSkillIds: [skillId],
+    slug: 'course-theory-only',
+    title: 'Theory Course',
+    publicationStatus: 'published',
+    completionRules: {
+      requireAllRequiredLessons: true,
+      requireAllActivities: false,
+      requireAllAssessments: false,
+      requireChallengeSubmission: false,
+      requireChallengeApproval: false,
+    },
+    phases: [
+      {
+        id: 'ph-td-1',
+        position: 1,
+        publicationStatus: 'published',
+        lessons: [{ id: 'les-td-1', position: 1, isRequired: true, publicationStatus: 'published', estMinutes: 10 }],
+        activities: [],
       },
-      phases: [
-        {
-          id: 'ph-td-1',
-          position: 1,
-          publicationStatus: 'published',
-          lessons: [{ id: 'les-td-1', position: 1, isRequired: true, publicationStatus: 'published', estMinutes: 10 }],
-          activities: [],
-        },
-      ],
-    })));
-    return draft;
-  });
+    ],
+  }));
 
-  // Pure engine check: completed theory course never increments verifiedCoursesCount
-  const theoryCourse = getDemoState().courses.find((c) => c.id === 'course-theory-demo');
-  assert.ok(theoryCourse);
   const overall = computeOverallSkillCourseProgress({
     publishedCourses: [theoryCourse],
     courseProgressById: {
-      'course-theory-demo': /** @type {CourseProgressSummary} */ (/** @type {unknown} */ ({
+      'course-theory-only': /** @type {CourseProgressSummary} */ (/** @type {unknown} */ ({
         progressPercent: 100,
         isCompleted: true,
         completionState: 'completed',
@@ -293,80 +285,103 @@ test('Demo progression prevents false demonstrated on 0-challenge courses and re
   assert.equal(overall.verifiedCoursesCount, 0);
   assert.equal(overall.allCoursesVerified, false);
 
-  const learner = await signUp({
+  const adminSpec = db.seedUser({
+    id: 'admin-int-1',
+    email: 'admin@test.local',
+    password: 'admin-password',
+    firstName: 'Admin',
+    lastName: 'Reviewer',
+    fullName: 'Admin Reviewer',
+    role: 'admin',
+  });
+
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const learner = await auth.signUp({
     firstName: 'Down',
     lastName: 'Grade',
     email: 'downgrade@example.com',
     password: 'password123',
   });
-  const course = await getCourseBySlug('frontend-development-foundations');
+  const course = await getCourseBySlug('frontend-development-foundations', { client });
   assert.ok(learner && course);
-  await enrollInCourse(learner.user.id, course.id);
-  const enrollments = await getCourseEnrollments(learner.user.id);
+
+  await enrollInCourse(learner.user.id, course.id, client);
+  const enrollments = await getCourseEnrollments(learner.user.id, client);
   assert.equal(enrollments.length, 1);
   assert.equal(enrollments[0].courseId, course.id);
   assert.equal(enrollments[0].status, 'active');
+
   const firstLesson = course.phases?.[0]?.lessons?.[0];
   assert.ok(firstLesson);
 
-  await toggleLessonComplete(learner.user.id, course.id, firstLesson.id, firstLesson.estMinutes ?? 0, true);
-  let skillRec = (await getUserSkills(learner.user.id)).find((s) => s.skillId === course.skillId);
+  await toggleLessonComplete(learner.user.id, course.id, firstLesson.id, firstLesson.estMinutes ?? 0, true, client);
+  let skillRec = (await getUserSkills(learner.user.id, client)).find((s) => s.skillId === course.skillId);
   assert.ok(skillRec);
   assert.equal(skillRec.level, 'practising');
 
   // Uncompleting the sole completed lesson recalculates skill back to 'declared'
-  await toggleLessonComplete(learner.user.id, course.id, firstLesson.id, firstLesson.estMinutes ?? 0, false);
-  skillRec = (await getUserSkills(learner.user.id)).find((s) => s.skillId === course.skillId);
+  await toggleLessonComplete(learner.user.id, course.id, firstLesson.id, firstLesson.estMinutes ?? 0, false, client);
+  skillRec = (await getUserSkills(learner.user.id, client)).find((s) => s.skillId === course.skillId);
   assert.ok(skillRec);
   assert.equal(skillRec.level, 'declared');
 
   // Manual quiz downgrade recalculates skill downward
   const manualQuizId = 'quiz-manual-downgrade';
   const manualQId = 'q-manual-1';
-  updateDemoState((draft) => {
-    draft.quizzes.push({
-      id: manualQuizId,
-      skillId: course.skillId,
-      courseId: null,
-      quizType: 'skill_check',
-      title: 'Manual Written Quiz',
-      passPercent: 70,
-      requiresManualReview: true,
-      questions: [{ id: manualQId, position: 1, questionType: 'short_answer', marks: 10, prompt: 'Explain CSS Grid' }],
-    });
-    draft.privateQuizAnswers[manualQId] = { explanation: 'Manual' };
-    return draft;
+  db.tables.quizzes.push({
+    id: manualQuizId,
+    skill_id: course.skillId,
+    course_id: null,
+    quiz_type: 'skill_check',
+    title: 'Manual Written Quiz',
+    pass_percent: 70,
+    requires_manual_review: true,
+  });
+  db.tables.questions.push({
+    id: manualQId,
+    quiz_id: manualQuizId,
+    position: 1,
+    question_type: 'short_answer',
+    marks: 10,
+    prompt: 'Explain CSS Grid',
+    options: [],
+    correct_index: 0,
+    answer_config: {},
+    explanation: 'Manual',
   });
 
-  const subRes = await submitQuiz(learner.user.id, manualQuizId, { [manualQId]: 'Grid answer' }, 'mq-1');
-  const adminAccount = getDemoState().users.find((u) => u.role === 'admin');
-  assert.ok(adminAccount && adminAccount.password);
-  await signIn({ email: adminAccount.email, password: adminAccount.password });
+  const subRes = await submitQuiz(learner.user.id, manualQuizId, { [manualQId]: 'Grid answer' }, 'mq-1', client);
+  await auth.signIn({ email: adminSpec.authUser.email, password: adminSpec.authUser.password });
 
-  // Passing grade -> practising
-  await adminGradeAttempt({
-    attemptId: subRes.attemptId,
-    reviewerId: adminAccount.id,
-    manualScores: { [manualQId]: 9 },
-    feedback: 'Initial pass',
-  });
-  skillRec = (await getUserSkills(learner.user.id)).find((s) => s.skillId === course.skillId);
+  await adminGradeAttempt(
+    {
+      attemptId: subRes.attemptId,
+      reviewerId: adminSpec.authUser.id,
+      manualScores: { [manualQId]: 9 },
+      feedback: 'Initial pass',
+    },
+    client
+  );
+  skillRec = (await getUserSkills(learner.user.id, client)).find((s) => s.skillId === course.skillId);
   assert.ok(skillRec);
   assert.equal(skillRec.level, 'practising');
 
-  // Re-grading below threshold -> downgrades back to declared
-  await adminGradeAttempt({
-    attemptId: subRes.attemptId,
-    reviewerId: adminAccount.id,
-    manualScores: { [manualQId]: 2 },
-    feedback: 'Revised downward after rubric audit',
-  });
-  skillRec = (await getUserSkills(learner.user.id)).find((s) => s.skillId === course.skillId);
+  await adminGradeAttempt(
+    {
+      attemptId: subRes.attemptId,
+      reviewerId: adminSpec.authUser.id,
+      manualScores: { [manualQId]: 2 },
+      feedback: 'Revised downward after rubric audit',
+    },
+    client
+  );
+  skillRec = (await getUserSkills(learner.user.id, client)).find((s) => s.skillId === course.skillId);
   assert.ok(skillRec);
   assert.equal(skillRec.level, 'declared');
 });
 
-test('dashboardData normalizes sparse live get_dashboard payloads into valid chart and KPI arrays', () => {
+test('dashboardData loads live get_dashboard payloads and normalizes sparse payloads cleanly', async () => {
   const normalized = normalizeDashboardPayload({
     learning: { activeCourses: 2, completedLessons: 3, minutesLearned: 75 },
     understanding: {},
@@ -381,25 +396,42 @@ test('dashboardData normalizes sparse live get_dashboard payloads into valid cha
   assert.equal(normalized.weeklyMinutes.length, 9);
   assert.equal(normalized.hourlyDistribution.length, 6);
   assert.deepEqual(normalized.enrolledCourses, []);
+
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const learner = await auth.signUp({
+    firstName: 'Dash',
+    lastName: 'User',
+    email: 'dash@test.local',
+    password: 'password123',
+  });
+  assert.ok(learner);
+
+  const dash = await getDashboardData(learner.user.id, { supabaseClient: client });
+  assert.equal(dash.learning.activeCourses, 0);
+  assert.deepEqual(dash.recommendations, []);
 });
 
 test('Live Supabase repository contract checks: opportunityRepository, quizRepository, and contentRepository publish guard', async () => {
-  await signOut();
+  const client = db.createClient();
 
-  // Verify strict publish validation rejects creating a brand-new published course
   await assert.rejects(
     () =>
-      adminUpsertCourse({
-        skillId: 'skill-1',
-        title: 'Premature Published Course',
-        description: 'This description is plenty long enough.',
-        outcomes: ['Outcome 1'],
-        publicationStatus: 'published',
-      }),
+      adminUpsertCourse(
+        {
+          skillId: 'skill-1',
+          title: 'Premature Published Course',
+          description: 'This description is plenty long enough.',
+          outcomes: ['Outcome 1'],
+          publicationStatus: 'published',
+        },
+        client
+      ),
     /saved as draft first/i
   );
 
-  // Sanity verify smoke imports resolve cleanly
+  await assert.rejects(() => adminUpsertCourse({ skillId: 'skill-1', title: 'X' }, null), /Supabase configuration is required/i);
+
   assert.equal(typeof listRankedOpportunities, 'function');
   assert.equal(typeof adminDeleteQuestion, 'function');
   assert.equal(typeof adminUpsertQuestion, 'function');
@@ -427,10 +459,8 @@ test('Skill Cover System: every catalog skill across all categories and custom s
     assert.match(cardHtml, /referrerpolicy="no-referrer"/);
   }
 
-  // Every catalog skill maps to its own distinct scene artwork
   assert.equal(seenScenes.size, catalogSkills.length);
 
-  // Dynamic/custom admin-created skill without predefined slug also resolves cleanly
   const customHtml = renderSkillCard(
     {
       id: 'skill-custom',

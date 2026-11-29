@@ -54,11 +54,13 @@ export const SKILL_LEVELS = ['All', 'Beginner', 'Intermediate', 'Advanced'];
 export const DIFFICULTY_LEVELS = ['Beginner', 'Intermediate', 'Advanced'];
 export const PUBLICATION_STATUSES = ['published', 'draft', 'archived'];
 
+export const SECONDS_PER_QUESTION = 20;
+
 export const ASSESSMENT_TYPES = [
-  { key: 'knowledge_check', label: 'Knowledge Check', recommendedRange: '5 to 10 questions' },
-  { key: 'phase', label: 'Phase Assessment', recommendedRange: '10 to 20 questions' },
-  { key: 'skill_check', label: 'Skill Check', recommendedRange: '15 to 25 questions' },
-  { key: 'course_exam', label: 'Comprehensive Course Exam', recommendedRange: '25 to 50 questions' },
+  { key: 'knowledge_check', label: 'Lesson Assessment', recommendedRange: '20 to 40 questions' },
+  { key: 'phase', label: 'Phase Assessment', recommendedRange: '20 to 35 questions' },
+  { key: 'skill_check', label: 'Skill Check', recommendedRange: '20 to 40 questions' },
+  { key: 'course_exam', label: 'Final Course Assessment', recommendedRange: '50 questions' },
 ];
 
 export const QUESTION_TYPES = [

@@ -2,6 +2,7 @@ import { listOpportunities, adminUpsertOpportunity, adminDeleteOpportunity } fro
 import { listSkills } from '../../lib/repositories/contentRepository.js';
 import { escapeHtml } from '../../lib/formatters.js';
 import { renderAdminLayout } from '../../components/AdminLayout.js';
+import { renderEmptyState } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
 
 /**
@@ -22,31 +23,37 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
     <div class="lab-split">
       <section class="card">
         <h2 class="section-heading">Current listings (${opportunities.length})</h2>
-        <div class="divider-list">
-          ${opportunities
-            .map(
-              (o) => `
-            <div class="divider-row" style="align-items:flex-start;">
-              <div>
-                <div style="font-weight:700; color:var(--color-navy);">${escapeHtml(o.title)}</div>
-                <div class="meta-line" style="margin-top:2px;">
-                  <span>${escapeHtml(o.organization)}</span>
-                  <span class="meta-sep" aria-hidden="true">·</span>
-                  <span>${escapeHtml(o.opportunityType)}</span>
-                  <span class="meta-sep" aria-hidden="true">·</span>
-                  <span>${escapeHtml(o.workMode)}</span>
-                  ${o.isSample ? `<span class="meta-sep" aria-hidden="true">·</span><span style="color:var(--color-amber);">Sample listing</span>` : ''}
-                </div>
-                <div style="font-size:12px; color:var(--color-text-muted); margin-top:4px;">
-                  Skills: ${(o.requiredSkillSlugs || []).join(', ') || 'None mapped'}
-                </div>
-              </div>
-              <button type="button" class="btn btn-danger btn-sm" data-del-opp="${escapeHtml(o.id)}">Delete</button>
-            </div>
-          `
-            )
-            .join('')}
-        </div>
+        ${
+          opportunities.length === 0
+            ? renderEmptyState({
+                title: 'No opportunities published yet',
+                message: 'Use the form to publish live internships, fellowships, apprenticeships, or junior roles.',
+              })
+            : `<div class="divider-list">
+                ${opportunities
+                  .map(
+                    (o) => `
+                  <div class="divider-row" style="align-items:flex-start;">
+                    <div>
+                      <div style="font-weight:700; color:var(--color-navy);">${escapeHtml(o.title)}</div>
+                      <div class="meta-line" style="margin-top:2px;">
+                        <span>${escapeHtml(o.organization)}</span>
+                        <span class="meta-sep" aria-hidden="true">·</span>
+                        <span>${escapeHtml(o.opportunityType)}</span>
+                        <span class="meta-sep" aria-hidden="true">·</span>
+                        <span>${escapeHtml(o.workMode)}</span>
+                      </div>
+                      <div style="font-size:12px; color:var(--color-text-muted); margin-top:4px;">
+                        Skills: ${(o.requiredSkillSlugs || []).join(', ') || 'None mapped'}
+                      </div>
+                    </div>
+                    <button type="button" class="btn btn-danger btn-sm" data-del-opp="${escapeHtml(o.id)}">Delete</button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>`
+        }
       </section>
 
       <aside class="card-workspace">
@@ -105,7 +112,7 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
           </div>
           <div class="field">
             <label class="field-label" for="opp-apply-url">Original listing URL</label>
-            <input class="input" id="opp-apply-url" name="applyUrl" type="url" placeholder="https://example.org/apply" />
+            <input class="input" id="opp-apply-url" name="applyUrl" type="url" placeholder="https://careers.organization.com/role" />
           </div>
 
           <details style="border:1px solid var(--color-blue-border); border-radius:8px; padding:10px 12px; background:var(--color-surface);">
@@ -154,10 +161,6 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
             </div>
           </details>
 
-          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-            <input type="checkbox" name="isSample" checked />
-            <span>Label as Sample listing</span>
-          </label>
           <button type="submit" class="btn btn-primary btn-sm">Publish opportunity</button>
         </form>
       </aside>
@@ -238,7 +241,6 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
                 : undefined,
             applyUrl: String(fd.get('applyUrl') || '').trim(),
             requiredSkillSlugs: reqSkills,
-            isSample: fd.get('isSample') === 'on',
           });
           showToast('Opportunity published.', 'success');
           rerender({ silent: true });

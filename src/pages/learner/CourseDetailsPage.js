@@ -3,6 +3,7 @@ import { enrollInCourse, setCourseEnrollmentStatus } from '../../lib/repositorie
 import { renderCourseThumbnailHtml } from '../../lib/courseThumbnails.js';
 import { escapeHtml, formatDate, formatMinutes } from '../../lib/formatters.js';
 import { icon } from '../../lib/icons.js';
+import { computeAssessmentDurationSeconds, formatTimerSeconds } from '../../lib/assessmentEngine.js';
 import { renderCourseBreadcrumbs, renderCourseOutlineDrawer, bindCourseOutlineDrawer } from '../../components/CourseOutlineDrawer.js';
 import { renderProgressRail, renderStatusBadge } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
@@ -43,7 +44,13 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
     flattenedLessons[0] ||
     null;
 
-  const courseLevelAssessments = assessments.filter((a) => !a.phaseId);
+  const courseLevelAssessments = assessments.filter(
+    (a) =>
+      a.publicationStatus !== 'draft' &&
+      a.publicationStatus !== 'archived' &&
+      (!a.phaseId || a.quizType === 'course_exam') &&
+      !a.lessonId
+  );
   const courseLevelChallenges = challenges.filter((c) => !c.phaseId);
 
   const breadcrumbItems = [
@@ -324,17 +331,29 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
             courseLevelAssessments.length > 0 || courseLevelChallenges.length > 0
               ? `
             <section class="card-workspace" style="padding:18px; display:flex; flex-direction:column; gap:10px;">
-              <h2 style="font-size:1.05rem;">Course Assessments &amp; Capstone</h2>
+              <h2 style="font-size:1.05rem;">Final Course Assessment &amp; Capstone</h2>
               ${courseLevelAssessments
                 .map((q) => {
-                  const passed = quizAttempts.some((att) => att.quizId === q.id && att.passed && att.reviewStatus !== 'pending_review');
+                  const qCount = Number(q.questionCount || q.questions?.length || 50);
+                  const secs = computeAssessmentDurationSeconds(qCount, q.secondsPerQuestion || 20);
+                  const attemptsForQ = quizAttempts.filter((att) => att.quizId === q.id);
+                  const latest = attemptsForQ[0] || null;
+                  const passed = attemptsForQ.some((att) => att.passed === true && att.reviewStatus !== 'pending_review');
+                  const statusText = passed
+                    ? 'Passed'
+                    : latest
+                      ? `Latest ${latest.percentage}%`
+                      : 'Open assessment →';
                   return enrollment
-                    ? `<a href="/courses/${escapeHtml(course.slug)}/assessments/${escapeHtml(q.id)}" data-link class="btn ${passed ? 'btn-secondary' : 'btn-primary'} btn-sm" style="justify-content:space-between;">
-                        <span>${escapeHtml(q.title)}</span>
-                        <span>${passed ? 'Passed' : 'Open assessment →'}</span>
+                    ? `<a href="/courses/${escapeHtml(course.slug)}/assessments/${escapeHtml(q.id)}" data-link class="btn ${passed ? 'btn-secondary' : 'btn-primary'} btn-sm" style="justify-content:space-between; text-align:left; height:auto; padding-top:8px; padding-bottom:8px;">
+                        <span>
+                          <span style="display:block; font-weight:600;">${escapeHtml(q.title)}</span>
+                          <span class="mono-num" style="display:block; font-size:11.5px; opacity:0.88;">${qCount} questions · ${formatTimerSeconds(secs)} timer${q.passPercent != null ? ` · Pass ${q.passPercent}%` : ''}</span>
+                        </span>
+                        <span>${statusText}</span>
                       </a>`
                     : `<div class="divider-row" style="font-size:13px;">
-                        <span>${escapeHtml(q.title)}</span>
+                        <span>${escapeHtml(q.title)} <span class="mono-num" style="color:var(--color-text-muted);">(${qCount}q · ${formatTimerSeconds(secs)})</span></span>
                         <span style="color:var(--color-text-muted);">Enroll to start</span>
                       </div>`;
                 })

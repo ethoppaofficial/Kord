@@ -2,7 +2,6 @@ import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { installDomHarness, flushMicrotasks } from './helpers/domHarness.mjs';
-import { resetDemoState } from '../src/lib/demo/demoStore.js';
 import { createAuthService } from '../src/lib/repositories/authRepository.js';
 import { validateResetPasswordForm } from '../src/lib/validators.js';
 import { mountApp } from '../src/app/app.js';
@@ -96,7 +95,31 @@ function createMockSupabaseForRecovery({
         return { data: { subscription: { unsubscribe() {} } } };
       },
     },
-    from() {
+    async rpc() {
+      return { data: {}, error: null };
+    },
+    /** @param {string} table */
+    from(table) {
+      /** @type {any} */
+      const emptyChain = {
+        data: [],
+        error: null,
+        select() {
+          return emptyChain;
+        },
+        eq() {
+          return emptyChain;
+        },
+        order() {
+          return Promise.resolve({ data: [], error: null });
+        },
+        then(/** @type {any} */ resolve, /** @type {any} */ reject) {
+          return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+        },
+      };
+      if (table !== 'profiles') {
+        return emptyChain;
+      }
       return {
         select() {
           return {
@@ -152,7 +175,6 @@ beforeEach(() => {
     'kord_ip_tz_v1',
     JSON.stringify({ timezone: 'UTC', cachedAt: Date.now() })
   );
-  resetDemoState();
   setUrl('/');
   harness = installDomHarness();
 });
@@ -208,12 +230,15 @@ test('Valid PKCE recovery callback (?code=...) exchanges session, strips URL, up
       error: null,
     },
   });
-  const auth = createAuthService({ supabaseClient: mock.client, isDemo: false });
+  const auth = createAuthService({ supabaseClient: mock.client });
   assert.ok(harness, 'DOM harness installed');
 
   setUrl('/reset-password?code=pkce-code-123&type=recovery');
   const rootEl = harness.createRoot();
-  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), { auth });
+  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), {
+    auth,
+    supabaseClient: mock.client,
+  });
   mountedApps.push(ctrl);
   await ctrl.ready;
 
@@ -257,12 +282,15 @@ test('Valid OTP token_hash recovery callback verifies via verifyOtp and navigate
       error: null,
     },
   });
-  const auth = createAuthService({ supabaseClient: mock.client, isDemo: false });
+  const auth = createAuthService({ supabaseClient: mock.client });
   assert.ok(harness, 'DOM harness installed');
 
   setUrl('/reset-password?token_hash=hash-xyz-999&type=recovery');
   const rootEl = harness.createRoot();
-  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), { auth });
+  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), {
+    auth,
+    supabaseClient: mock.client,
+  });
   mountedApps.push(ctrl);
   await ctrl.ready;
 
@@ -296,7 +324,7 @@ test('Invalid, expired, reused, or missing recovery links block the password upd
 
   // 1. Missing session (direct visit)
   const emptyMock = createMockSupabaseForRecovery();
-  const emptyAuth = createAuthService({ supabaseClient: emptyMock.client, isDemo: false });
+  const emptyAuth = createAuthService({ supabaseClient: emptyMock.client });
   setUrl('/reset-password');
   const root1 = harness.createRoot();
   const ctrl1 = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (root1)), { auth: emptyAuth });
@@ -319,8 +347,8 @@ test('Invalid, expired, reused, or missing recovery links block the password upd
   // 3. Expired URL error (?error=access_denied&error_code=otp_expired) preserves existing session without granting reset form
   const signedInUser = {
     id: 'supa-existing-1',
-    email: 'maya@kord.app',
-    user_metadata: { first_name: 'Maya', full_name: 'Maya Lin' },
+    email: 'existing@kord.app',
+    user_metadata: { first_name: 'Ada', full_name: 'Ada User' },
   };
   const existingMock = createMockSupabaseForRecovery({
     initialSessionUser: signedInUser,
@@ -329,7 +357,7 @@ test('Invalid, expired, reused, or missing recovery links block the password upd
       error: { message: 'AuthApiError: invalid or already used code' },
     },
   });
-  const existingAuth = createAuthService({ supabaseClient: existingMock.client, isDemo: false });
+  const existingAuth = createAuthService({ supabaseClient: existingMock.client });
 
   setUrl(
     '/reset-password?error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired'
@@ -385,12 +413,15 @@ test('Password reset form enforces validation, handles failed updateUser calls, 
       return Promise.resolve({ data: { user: recoveryUser }, error: null });
     },
   });
-  const auth = createAuthService({ supabaseClient: mock.client, isDemo: false });
+  const auth = createAuthService({ supabaseClient: mock.client });
   assert.ok(harness, 'DOM harness installed');
 
   setUrl('/reset-password?code=valid-dup-code');
   const rootEl = harness.createRoot();
-  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), { auth });
+  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), {
+    auth,
+    supabaseClient: mock.client,
+  });
   mountedApps.push(ctrl);
   await ctrl.ready;
 

@@ -84,6 +84,12 @@ export async function renderOpportunitiesPage({ session }) {
 
   /** @param {import('../../types/kord.d.ts').Opportunity[]} list */
   function renderList(list) {
+    if (opportunities.length === 0) {
+      return renderEmptyState({
+        title: 'No opportunities published yet',
+        message: 'Check back soon—administrators have not published any live opportunities yet.',
+      });
+    }
     if (list.length === 0) {
       return renderEmptyState({
         title: 'No opportunities match those filters',

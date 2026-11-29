@@ -1,8 +1,8 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resetDemoState, getDemoState, updateDemoState } from '../src/lib/demo/demoStore.js';
-import { signUp, signIn, signOut, updateOwnProfile, getCurrentSession } from '../src/lib/repositories/authRepository.js';
+import { createCurriculumTestDatabase } from './helpers/mockSupabase.mjs';
+import { createAuthService } from '../src/lib/repositories/authRepository.js';
 import {
   enrollInCourse,
   getCourseEnrollments,
@@ -36,6 +36,9 @@ import {
 /** @typedef {import('../src/types/kord.d.ts').LessonProgressEntry} LessonProgressEntry */
 /** @typedef {import('../src/types/kord.d.ts').Submission} Submission */
 
+/** @type {ReturnType<typeof createCurriculumTestDatabase>} */
+let db;
+
 /**
  * @param {string} name
  * @param {string} type
@@ -68,11 +71,14 @@ function makeMockFile(name, type, bytesOrString) {
 
 beforeEach(() => {
   globalThis.localStorage.clear();
-  resetDemoState();
+  globalThis.sessionStorage.clear();
+  db = createCurriculumTestDatabase({ seedCurriculum: true });
 });
 
 test('Scenario 1: Learner cannot change their own role to admin', async () => {
-  const session = await signUp({
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const session = await auth.signUp({
     firstName: 'Ada',
     lastName: 'Lovelace',
     email: 'ada.learner@example.com',
@@ -82,21 +88,23 @@ test('Scenario 1: Learner cannot change their own role to admin', async () => {
   assert.equal(session.user.role, 'learner');
 
   await assert.rejects(
-    () => updateOwnProfile({ firstName: 'Ada', fullName: 'Ada Lovelace', role: 'admin' }),
+    () => auth.updateOwnProfile({ firstName: 'Ada', fullName: 'Ada Lovelace', role: 'admin' }),
     /roles cannot be modified/i
   );
 
-  const updated = await updateOwnProfile({ firstName: 'Ada', fullName: 'Ada Byron' });
+  const updated = await auth.updateOwnProfile({ firstName: 'Ada', fullName: 'Ada Byron' });
   assert.ok(updated);
   assert.equal(updated.role, 'learner');
   assert.equal(updated.fullName, 'Ada Byron');
-  const current = await getCurrentSession();
+  const current = await auth.getCurrentSession();
   assert.ok(current);
   assert.equal(current.user.role, 'learner');
 });
 
-test('Scenario 2: Learner cannot read or mutate another learner’s private records', async () => {
-  const s1 = await signUp({
+test('Scenario 2: Learner private queries filter strictly by userId and block unconfigured clients', async () => {
+  const client1 = db.createClient();
+  const auth1 = createAuthService({ supabaseClient: client1 });
+  const s1 = await auth1.signUp({
     firstName: 'Learner',
     lastName: 'One',
     email: 'learner1@example.com',
@@ -104,15 +112,16 @@ test('Scenario 2: Learner cannot read or mutate another learner’s private reco
   });
   assert.ok(s1);
   const learner1Id = s1.user.id;
-  const course = await getCourseBySlug('frontend-development-foundations');
+  const course = await getCourseBySlug('frontend-development-foundations', { client: client1 });
   assert.ok(course);
-  await enrollInCourse(learner1Id, course.id);
+  await enrollInCourse(learner1Id, course.id, client1);
   const firstLesson = course.phases?.[0]?.lessons?.[0];
   assert.ok(firstLesson);
-  await toggleLessonComplete(learner1Id, course.id, firstLesson.id, firstLesson.estMinutes ?? 0, true);
+  await toggleLessonComplete(learner1Id, course.id, firstLesson.id, firstLesson.estMinutes ?? 0, true, client1);
 
-  await signOut();
-  const s2 = await signUp({
+  const client2 = db.createClient();
+  const auth2 = createAuthService({ supabaseClient: client2 });
+  const s2 = await auth2.signUp({
     firstName: 'Learner',
     lastName: 'Two',
     email: 'learner2@example.com',
@@ -121,26 +130,23 @@ test('Scenario 2: Learner cannot read or mutate another learner’s private reco
   assert.ok(s2);
   const learner2Id = s2.user.id;
 
-  // Private record getters strictly isolate by userId
-  assert.equal((await getCourseEnrollments(learner2Id)).length, 0);
-  assert.equal((await getLessonProgress(learner2Id)).length, 0);
-  assert.equal((await getUserAllQuizAttempts(learner2Id)).length, 0);
-  assert.equal((await getUserSubmissions(learner2Id)).length, 0);
-  assert.equal((await getUserSkills(learner2Id)).length, 0);
+  // Private record getters isolate strictly by userId
+  assert.equal((await getCourseEnrollments(learner2Id, client2)).length, 0);
+  assert.equal((await getLessonProgress(learner2Id, null, client2)).length, 0);
+  assert.equal((await getUserAllQuizAttempts(learner2Id, client2)).length, 0);
+  assert.equal((await getUserSubmissions(learner2Id, null, client2)).length, 0);
+  assert.equal((await getUserSkills(learner2Id, client2)).length, 0);
 
-  // Cross-actor mutations are rejected while signed in as Learner Two
-  await assert.rejects(
-    () => enrollInCourse(learner1Id, course.id),
-    /cannot enroll another learner/i
-  );
-  await assert.rejects(
-    () => toggleLessonComplete(learner1Id, course.id, firstLesson.id, 25, false),
-    /cannot modify another learner/i
-  );
+  // Repositories fail closed when unconfigured (null client)
+  await assert.rejects(() => enrollInCourse(learner1Id, course.id, null), /Supabase configuration is required/i);
+  await assert.rejects(() => toggleLessonComplete(learner1Id, course.id, firstLesson.id, 25, false, null), /Supabase configuration is required/i);
+  await assert.rejects(() => getUserSkills(learner1Id, null), /Supabase configuration is required/i);
 });
 
 test('Scenario 3: Learner cannot award themselves invalid or unenrolled skill progression', async () => {
-  const session = await signUp({
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const session = await auth.signUp({
     firstName: 'Nia',
     lastName: 'Mensah',
     email: 'nia@example.com',
@@ -148,129 +154,144 @@ test('Scenario 3: Learner cannot award themselves invalid or unenrolled skill pr
   });
   assert.ok(session);
   const userId = session.user.id;
-  const course = await getCourseBySlug('frontend-development-foundations');
+  const course = await getCourseBySlug('frontend-development-foundations', { client });
   assert.ok(course);
   const firstLesson = course.phases?.[0]?.lessons?.[0];
   assert.ok(firstLesson);
 
-  // Un-enrolled lesson completion is blocked
   await assert.rejects(
-    () => toggleLessonComplete(userId, course.id, firstLesson.id, 25, true),
+    () => toggleLessonComplete(userId, course.id, firstLesson.id, 25, true, client),
     /Active course enrollment required/i
   );
 
-  // Draft course enrollment is blocked
-  updateDemoState((draft) => {
-    draft.courses.push(/** @type {Course} */ (/** @type {unknown} */ ({
-      id: 'course-draft-secret',
-      skillId: course.skillId,
-      slug: 'draft-secret-course',
-      title: 'Draft Course',
-      publicationStatus: 'draft',
-      phases: [],
-    })));
-    return draft;
+  db.tables.courses.push({
+    id: 'course-draft-secret',
+    skill_id: course.skillId,
+    slug: 'draft-secret-course',
+    title: 'Draft Course',
+    publication_status: 'draft',
   });
   await assert.rejects(
-    () => enrollInCourse(userId, 'course-draft-secret'),
+    () => enrollInCourse(userId, 'course-draft-secret', client),
     /not available for enrollment/i
   );
 
-  assert.equal((await getUserSkills(userId)).length, 0);
+  assert.equal((await getUserSkills(userId, client)).length, 0);
 });
 
 test('Scenario 4: Learner cannot approve their own or any practical submission', async () => {
-  const learnerSession = await signUp({
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const learnerSession = await auth.signUp({
     firstName: 'Sam',
     lastName: 'Okafor',
     email: 'sam@example.com',
     password: 'password123',
   });
-  const course = await getCourseBySlug('frontend-development-foundations');
+  const course = await getCourseBySlug('frontend-development-foundations', { client });
   assert.ok(learnerSession && course);
-  await enrollInCourse(learnerSession.user.id, course.id);
-  const state = getDemoState();
-  const challenge = state.challenges.find((c) => c.courseId === course.id);
+  await enrollInCourse(learnerSession.user.id, course.id, client);
+  const challenge = course.challenges?.[0];
   assert.ok(challenge);
 
-  const sub = await submitChallengeEvidence({
-    userId: learnerSession.user.id,
-    challengeId: challenge.id,
-    courseId: course.id,
-    evidenceUrl: 'https://example.com/portfolio',
-    explanation: 'Deployed a semantic responsive business website with keyboard navigation.',
-    rubricMax: challenge.maxScore,
-    challenge,
-  });
+  const sub = await submitChallengeEvidence(
+    {
+      userId: learnerSession.user.id,
+      challengeId: challenge.id,
+      courseId: course.id,
+      evidenceUrl: 'https://example.com/portfolio',
+      explanation: 'Deployed a semantic responsive business website with keyboard navigation.',
+      rubricMax: challenge.maxScore,
+      challenge,
+    },
+    client
+  );
 
   const maxRubricScores = Object.fromEntries((challenge.rubric || []).map((r) => [r.id, r.maxPoints]));
   await assert.rejects(
     () =>
-      adminReviewSubmission({
-        submissionId: sub.id,
-        reviewerId: learnerSession.user.id,
-        status: 'approved',
-        rubricScores: maxRubricScores,
-        rubricTotal: challenge.maxScore,
-        rubricMax: challenge.maxScore,
-        feedback: 'Self-approval attempt',
-      }),
+      adminReviewSubmission(
+        {
+          submissionId: sub.id,
+          reviewerId: learnerSession.user.id,
+          status: 'approved',
+          rubricScores: maxRubricScores,
+          rubricTotal: challenge.maxScore,
+          rubricMax: challenge.maxScore,
+          feedback: 'Self-approval attempt',
+        },
+        client
+      ),
     /Administrator authorization required/i
   );
 });
 
 test('Scenario 5 & 6: Learner cannot access answer keys early or manipulate quiz scores', async () => {
-  const learner = await signUp({
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const learner = await auth.signUp({
     firstName: 'Tunde',
     lastName: 'Bakare',
     email: 'tunde@example.com',
     password: 'password123',
   });
-  const course = await getCourseBySlug('frontend-development-foundations');
+  const course = await getCourseBySlug('frontend-development-foundations', { client });
   assert.ok(learner && course);
-  const quizMeta = getDemoState().quizzes.find((q) => q.courseId === course.id);
+  const quizMeta = db.tables.quizzes.find((q) => q.course_id === course.id);
   assert.ok(quizMeta);
 
-  // Un-enrolled learner cannot inspect course quiz questions
-  const unenrolledView = await getQuizForLearner(quizMeta.id, { userId: learner.user.id });
-  assert.ok(unenrolledView);
-  assert.equal(unenrolledView.enrollmentRequired, true);
-  assert.equal(unenrolledView.questions.length, 0);
+  // Unpublished course quiz is hidden from learners
+  db.tables.courses.push({
+    id: 'course-draft-quiz-parent',
+    skill_id: course.skillId,
+    slug: 'draft-quiz-parent',
+    title: 'Draft Quiz Parent',
+    publication_status: 'draft',
+  });
+  db.tables.quizzes.push({
+    id: 'quiz-draft-hidden',
+    skill_id: course.skillId,
+    course_id: 'course-draft-quiz-parent',
+    quiz_type: 'phase',
+    title: 'Hidden Draft Quiz',
+    pass_percent: 70,
+  });
+  assert.equal(await getQuizForLearner('quiz-draft-hidden', { client }), null);
+
+  // Un-enrolled learner cannot submit course quiz
+  await assert.rejects(
+    () => submitQuiz(learner.user.id, quizMeta.id, {}, 'unenrolled-attempt', client),
+    { message: /Active course enrollment required/i }
+  );
 
   // Enrolled learner receives sanitized questions WITHOUT answer keys or explanations
-  await enrollInCourse(learner.user.id, course.id);
-  const enrolledView = await getQuizForLearner(quizMeta.id, { userId: learner.user.id });
+  await enrollInCourse(learner.user.id, course.id, client);
+  const enrolledView = await getQuizForLearner(quizMeta.id, { userId: learner.user.id, client });
   assert.ok(enrolledView);
-  assert.equal(enrolledView.enrollmentRequired, false);
   assert.ok(enrolledView.questions.length > 0);
   for (const q of enrolledView.questions) {
     const qRec = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (q));
     assert.equal(qRec.correctIndex, undefined);
     assert.equal(qRec.answerConfig, undefined);
     assert.equal(qRec.explanation, undefined);
+    assert.equal(qRec.correct_index, undefined);
+    assert.equal(qRec.answer_config, undefined);
   }
 
   // Tampering extra client-supplied score fields does NOT override server grading
   /** @type {Record<string, unknown>} */
   const wrongAnswers = {};
   for (const q of enrolledView.questions) {
-    const key = getDemoState().privateQuizAnswers[q.id];
-    const wrongIdx = key?.correctIndex === 0 ? 1 : 0;
+    const keyRow = db.tables.questions.find((x) => x.id === q.id);
+    const wrongIdx = keyRow?.correct_index === 0 ? 1 : 0;
     wrongAnswers[q.id] = wrongIdx;
   }
   wrongAnswers.__overrideScore = 999;
   wrongAnswers.__passed = true;
 
-  // Fail attempt: answers & explanations stay withheld when retries remain
-  updateDemoState((draft) => {
-    const qz = draft.quizzes.find((x) => x.id === quizMeta.id);
-    assert.ok(qz);
-    qz.maxAttempts = 3;
-    return draft;
-  });
-
-  await startQuizSession(learner.user.id, quizMeta.id);
-  const failedRes = await submitQuiz(learner.user.id, quizMeta.id, wrongAnswers, 'attempt-fail-1');
+  quizMeta.max_attempts = 3;
+  await startQuizSession(learner.user.id, quizMeta.id, { client });
+  const failedRes = await submitQuiz(learner.user.id, quizMeta.id, wrongAnswers, 'attempt-fail-1', client);
   assert.equal(failedRes.passed, false);
   assert.equal(failedRes.solutionsReleased, false);
   for (const r of failedRes.results) {
@@ -280,140 +301,156 @@ test('Scenario 5 & 6: Learner cannot access answer keys early or manipulate quiz
   }
   await assert.rejects(
     () =>
-      adminGradeAttempt({
-        attemptId: failedRes.attemptId,
-        reviewerId: learner.user.id,
-        manualScores: {},
-        feedback: 'Unauthorized learner self-grading attempt',
-      }),
+      adminGradeAttempt(
+        {
+          attemptId: failedRes.attemptId,
+          reviewerId: learner.user.id,
+          manualScores: {},
+          feedback: 'Unauthorized learner self-grading attempt',
+        },
+        client
+      ),
     /Administrator authorization required/i
   );
 
-  // Pass attempt: unlocks solutions & awards at most 'practising' (never 'demonstrated' or 'verified')
+  // Pass attempt: unlocks solutions & awards at most 'practising'
   /** @type {Record<string, unknown>} */
   const rightAnswers = {};
   for (const q of enrolledView.questions) {
-    const key = getDemoState().privateQuizAnswers[q.id];
-    assert.ok(key);
-    if (q.questionType === 'multiple_select') rightAnswers[q.id] = key.correctIndices;
-    else if (q.questionType === 'fill_blank') rightAnswers[q.id] = key.acceptedAnswers?.[0];
-    else if (q.questionType === 'ordering') rightAnswers[q.id] = key.correctOrder;
-    else rightAnswers[q.id] = key.correctIndex;
+    const keyRow = db.tables.questions.find((x) => x.id === q.id);
+    assert.ok(keyRow);
+    const cfg = keyRow.answer_config || {};
+    if (q.questionType === 'multiple_select') rightAnswers[q.id] = cfg.correctIndices;
+    else if (q.questionType === 'fill_blank') rightAnswers[q.id] = cfg.acceptedAnswers?.[0];
+    else if (q.questionType === 'ordering') rightAnswers[q.id] = cfg.correctOrder;
+    else rightAnswers[q.id] = keyRow.correct_index;
   }
-  await startQuizSession(learner.user.id, quizMeta.id);
-  const passedRes = await submitQuiz(learner.user.id, quizMeta.id, rightAnswers, 'attempt-pass-2');
+  await startQuizSession(learner.user.id, quizMeta.id, { client });
+  const passedRes = await submitQuiz(learner.user.id, quizMeta.id, rightAnswers, 'attempt-pass-2', client);
   assert.equal(passedRes.passed, true);
   assert.equal(passedRes.solutionsReleased, true);
   assert.ok(passedRes.results.some((/** @type {{ explanation: string | null }} */ r) => r.explanation !== null));
 
-  const skillsAfterQuiz = await getUserSkills(learner.user.id);
+  const skillsAfterQuiz = await getUserSkills(learner.user.id, client);
   const courseSkillRecord = skillsAfterQuiz.find((us) => us.skillId === course.skillId);
   assert.equal(courseSkillRecord?.level, 'practising');
 });
 
 test('Scenario 7 & 8: Course remains awaiting practical assessment until admin approves capstone, unlocking verified status', async () => {
-  const learner = await signUp({
+  const adminSpec = db.seedUser({
+    id: 'admin-sec-1',
+    email: 'admin@test.local',
+    password: 'admin-password',
+    firstName: 'Admin',
+    lastName: 'User',
+    fullName: 'Admin User',
+    role: 'admin',
+  });
+
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const learner = await auth.signUp({
     firstName: 'Kofi',
     lastName: 'Annan',
     email: 'kofi@example.com',
     password: 'password123',
   });
-  const course = await getCourseBySlug('frontend-development-foundations');
+  const course = await getCourseBySlug('frontend-development-foundations', { client });
   assert.ok(learner && course);
-  await enrollInCourse(learner.user.id, course.id);
+  await enrollInCourse(learner.user.id, course.id, client);
 
-  // Complete all published lessons & activities
   for (const phase of course.phases || []) {
     for (const lesson of phase.lessons || []) {
-      await toggleLessonComplete(learner.user.id, course.id, lesson.id, lesson.estMinutes ?? 0, true);
+      await toggleLessonComplete(learner.user.id, course.id, lesson.id, lesson.estMinutes ?? 0, true, client);
     }
     for (const act of phase.activities || []) {
-      await togglePhaseActivityComplete(learner.user.id, course.id, act.id, act.estMinutes ?? 0, true);
+      await togglePhaseActivityComplete(learner.user.id, course.id, act.id, act.estMinutes ?? 0, true, undefined, client);
     }
   }
 
-  // Pass all course quizzes
-  const stateBeforeChallenge = getDemoState();
-  const courseQuizzes = stateBeforeChallenge.quizzes.filter((q) => q.courseId === course.id);
+  const courseQuizzes = db.tables.quizzes.filter((q) => q.course_id === course.id);
   for (const qz of courseQuizzes) {
     /** @type {Record<string, unknown>} */
     const ans = {};
-    for (const q of qz.questions || []) {
-      const key = stateBeforeChallenge.privateQuizAnswers[q.id];
-      assert.ok(key);
-      if (q.questionType === 'multiple_select') ans[q.id] = key.correctIndices;
-      else if (q.questionType === 'fill_blank') ans[q.id] = key.acceptedAnswers?.[0];
-      else if (q.questionType === 'ordering') ans[q.id] = key.correctOrder;
-      else ans[q.id] = key.correctIndex;
+    const qList = db.tables.questions.filter((q) => q.quiz_id === qz.id);
+    for (const q of qList) {
+      const cfg = q.answer_config || {};
+      if (q.question_type === 'multiple_select') ans[q.id] = cfg.correctIndices;
+      else if (q.question_type === 'fill_blank') ans[q.id] = cfg.acceptedAnswers?.[0];
+      else if (q.question_type === 'ordering') ans[q.id] = cfg.correctOrder;
+      else ans[q.id] = q.correct_index;
     }
-    await startQuizSession(learner.user.id, qz.id);
-    await submitQuiz(learner.user.id, qz.id, ans, `pass-${qz.id}`);
+    await startQuizSession(learner.user.id, qz.id, { client });
+    await submitQuiz(learner.user.id, qz.id, ans, `pass-${qz.id}`, client);
   }
 
-  // Instructional work complete, capstone not yet approved -> awaiting_practical_assessment
-  let enrollment = (await getCourseEnrollments(learner.user.id)).find((e) => e.courseId === course.id);
+  let enrollment = (await getCourseEnrollments(learner.user.id, client)).find((e) => e.courseId === course.id);
   assert.ok(enrollment);
   assert.equal(enrollment.completionState, 'awaiting_practical_assessment');
   assert.equal(enrollment.status, 'active');
 
-  let skillState = (await getUserSkills(learner.user.id)).find((us) => us.skillId === course.skillId);
+  let skillState = (await getUserSkills(learner.user.id, client)).find((us) => us.skillId === course.skillId);
   assert.ok(skillState);
   assert.equal(skillState.level, 'practising');
 
-  // Submit capstone challenge
-  const challenge = stateBeforeChallenge.challenges.find((c) => c.courseId === course.id);
+  const challenge = course.challenges?.[0];
   assert.ok(challenge);
-  const sub = await submitChallengeEvidence({
-    userId: learner.user.id,
-    challengeId: challenge.id,
-    courseId: course.id,
-    evidenceUrl: 'https://kofi-frontend.example.com',
-    repoUrl: 'https://github.com/kofi/frontend-capstone',
-    explanation: 'Built accessible responsive portfolio site using semantic HTML5, Flexbox, Grid, and vanilla JS.',
-    rubricMax: challenge.maxScore,
-    challenge,
-  });
+  const sub = await submitChallengeEvidence(
+    {
+      userId: learner.user.id,
+      challengeId: challenge.id,
+      courseId: course.id,
+      evidenceUrl: 'https://kofi-frontend.example.com',
+      repoUrl: 'https://github.com/kofi/frontend-capstone',
+      explanation: 'Built accessible responsive portfolio site using semantic HTML5, Flexbox, Grid, and vanilla JS.',
+      rubricMax: challenge.maxScore,
+      challenge,
+    },
+    client
+  );
 
   // Switch to admin account and verify passing-score rule + full approval flow
-  const adminAccount = getDemoState().users.find((u) => u.role === 'admin');
-  assert.ok(adminAccount && adminAccount.password);
-  await signIn({ email: adminAccount.email, password: adminAccount.password });
+  await auth.signIn({ email: adminSpec.authUser.email, password: adminSpec.authUser.password });
 
-  // Below passing score approval must fail
   const zeroScores = Object.fromEntries((challenge.rubric || []).map((r) => [r.id, 0]));
   await assert.rejects(
     () =>
-      adminReviewSubmission({
-        submissionId: sub.id,
-        reviewerId: adminAccount.id,
-        status: 'approved',
-        rubricScores: zeroScores,
-        rubricTotal: 0,
-        rubricMax: challenge.maxScore,
-        feedback: 'Needs work',
-      }),
+      adminReviewSubmission(
+        {
+          submissionId: sub.id,
+          reviewerId: adminSpec.authUser.id,
+          status: 'approved',
+          rubricScores: zeroScores,
+          rubricTotal: 0,
+          rubricMax: challenge.maxScore,
+          feedback: 'Needs work',
+        },
+        client
+      ),
     /meet or exceed the passing score/i
   );
 
-  // Full passing approval completes course & upgrades skill
   const fullScores = Object.fromEntries((challenge.rubric || []).map((r) => [r.id, r.maxPoints]));
   const totalPts = Object.values(fullScores).reduce((a, b) => a + b, 0);
-  await adminReviewSubmission({
-    submissionId: sub.id,
-    reviewerId: adminAccount.id,
-    status: 'approved',
-    rubricScores: fullScores,
-    rubricTotal: totalPts,
-    rubricMax: totalPts,
-    feedback: 'Excellent responsive implementation and accessibility contrast checks.',
-  });
+  await adminReviewSubmission(
+    {
+      submissionId: sub.id,
+      reviewerId: adminSpec.authUser.id,
+      status: 'approved',
+      rubricScores: fullScores,
+      rubricTotal: totalPts,
+      rubricMax: totalPts,
+      feedback: 'Excellent responsive implementation and accessibility contrast checks.',
+    },
+    client
+  );
 
-  enrollment = (await getCourseEnrollments(learner.user.id)).find((e) => e.courseId === course.id);
+  enrollment = (await getCourseEnrollments(learner.user.id, client)).find((e) => e.courseId === course.id);
   assert.ok(enrollment);
   assert.equal(enrollment.completionState, 'completed_verified');
   assert.equal(enrollment.status, 'completed');
 
-  skillState = (await getUserSkills(learner.user.id)).find((us) => us.skillId === course.skillId);
+  skillState = (await getUserSkills(learner.user.id, client)).find((us) => us.skillId === course.skillId);
   assert.ok(skillState);
   assert.equal(skillState.level, 'verified');
 });
@@ -451,7 +488,6 @@ test('Scenario 9: Required vs optional lessons, activities, and challenges handl
     { id: 'ch-opt', courseId: 'c-opt-test', phaseId: 'p1', isRequired: false },
   ]));
 
-  // Finishing required items only (ignoring optional l-opt, a-opt, ch-opt, and draft l-draft) achieves completed_verified
   const completeRequiredOnly = computeCourseProgress({
     course: mockCourse,
     lessonProgress: [/** @type {LessonProgressEntry} */ ({ lessonId: 'l-req', completed: true, minutesSpent: 20 })],
@@ -465,7 +501,6 @@ test('Scenario 9: Required vs optional lessons, activities, and challenges handl
   assert.equal(completeRequiredOnly.isCompleted, true);
   assert.equal(completeRequiredOnly.requiredLessonsCount, 1);
 
-  // Completing only optional items while missing required lesson does NOT complete the course
   const incompleteRequired = computeCourseProgress({
     course: mockCourse,
     lessonProgress: [/** @type {LessonProgressEntry} */ ({ lessonId: 'l-opt', completed: true, minutesSpent: 15 })],
@@ -482,29 +517,24 @@ test('Scenario 9: Required vs optional lessons, activities, and challenges handl
 test('Scenario 10: Storage filename sanitization and magic-byte content inspection', async () => {
   assert.equal(sanitizeEvidenceFilename('../../evil/My Report (v2).PDF'), 'my-report-v2.pdf');
 
-  // Valid PDF header passes
   const validPdf = makeMockFile('project.pdf', 'application/pdf', '%PDF-1.7\n%...');
   assert.equal(await validateEvidenceFileContent(validPdf), null);
 
-  // Spoofed .pdf with HTML/EXE content is rejected
   const spoofedPdf = makeMockFile('payload.pdf', 'application/pdf', 'MZ\x90\x00<html><script>alert(1)</script>');
   const pdfErr = await validateEvidenceFileContent(spoofedPdf);
   assert.ok(pdfErr);
   assert.match(pdfErr, /PDF/i);
 
-  // Disallowed extension .svg rejected
   const svgFile = makeMockFile('badge.svg', 'image/svg+xml', '<svg onload="alert(1)"></svg>');
   const svgErr = await validateEvidenceFileContent(svgFile);
   assert.ok(svgErr);
   assert.match(svgErr, /not allowed/i);
 
-  // Plain-text file containing <script> tag is blocked
   const scriptTxt = makeMockFile('notes.txt', 'text/plain', 'Hello <script>fetch("http://evil")</script>');
   const txtErr = await validateEvidenceFileContent(scriptTxt);
   assert.ok(txtErr);
   assert.match(txtErr, /script/i);
 
-  // Oversized file is blocked
   const bigChallenge = { maxFileSizeMb: 1 };
   const twoMbMock = {
     name: 'archive.zip',

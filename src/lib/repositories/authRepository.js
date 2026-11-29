@@ -1,12 +1,4 @@
-import { supabase, isDemoMode, resolveAuthRedirectUrl } from '../supabase.js';
-import {
-  getDemoState,
-  updateDemoState,
-  subscribeDemoState,
-  getDemoCurrentUserId,
-  setDemoCurrentUserId,
-} from '../demo/demoStore.js';
-import { appendDemoAuditLog } from '../demo/demoAudit.js';
+import { supabase, requireSupabaseClient, resolveAuthRedirectUrl } from '../supabase.js';
 import { extractFirstName } from '../greeting.js';
 import { runSessionCleanup } from '../sessionLifecycle.js';
 import { isValidEmail } from '../validators.js';
@@ -144,22 +136,10 @@ function mapOAuthErrorMessage({ error = null, errorCode = null, errorDescription
 /**
  * @param {{
  *   supabaseClient?: import('../../types/kord.d.ts').AppSupabaseClient | null;
- *   isDemo?: boolean;
- *   demoStore?: import('../../types/kord.d.ts').DemoStoreLike;
  * }} [opts]
  * @returns {import('../../types/kord.d.ts').AuthService}
  */
-export function createAuthService({
-  supabaseClient = supabase,
-  isDemo = isDemoMode,
-  demoStore = {
-    getDemoState,
-    updateDemoState,
-    subscribeDemoState,
-    getDemoCurrentUserId,
-    setDemoCurrentUserId,
-  },
-} = {}) {
+export function createAuthService({ supabaseClient = supabase } = {}) {
   let recoveryMode = false;
   let localAuthPendingCount = 0;
   /** @type {Map<string, { status: 'ready' | 'invalid_link'; error: string | null }>} */
@@ -167,36 +147,8 @@ export function createAuthService({
   /** @type {Map<string, { status: 'authenticated' | 'error'; error: string | null }>} */
   const processedOAuthCallbacks = new Map();
 
-  /** @returns {import('../../types/kord.d.ts').AppSupabaseClient | null} */
   function getSupabaseClient() {
-    return !isDemo && supabaseClient ? supabaseClient : null;
-  }
-
-  /**
-   * @param {import('../../types/kord.d.ts').DemoState | null | undefined} state
-   * @returns {import('../../types/kord.d.ts').AuthSession | null}
-   */
-  function formatDemoSession(state) {
-    const currentUserId = demoStore.getDemoCurrentUserId();
-    if (!currentUserId) return null;
-    const user = (state?.users || []).find((u) => u.id === currentUserId);
-    if (!user) return null;
-    if ((user.accountStatus || 'active') !== 'active') {
-      demoStore.setDemoCurrentUserId(null);
-      return null;
-    }
-    const firstName =
-      user.firstName || extractFirstName(user.fullName, user.email.split('@')[0]);
-    return {
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName,
-        fullName: user.fullName,
-        role: user.role === 'admin' ? 'admin' : 'learner',
-        accountStatus: user.accountStatus || 'active',
-      },
-    };
+    return requireSupabaseClient(supabaseClient);
   }
 
   /**
@@ -205,8 +157,8 @@ export function createAuthService({
    * @returns {Promise<import('../../types/kord.d.ts').AuthSession | null>}
    */
   async function buildSupabaseSession(authUser, { throwOnSuspended = false } = {}) {
+    if (!authUser) return null;
     const client = getSupabaseClient();
-    if (!authUser || !client) return null;
     const { data: profile, error: profileError } = await client
       .from('profiles')
       .select('id, email, first_name, full_name, role, account_status')
@@ -222,7 +174,8 @@ export function createAuthService({
       return null;
     }
 
-    const accountStatus = String(profileRecord.account_status || 'active') === 'suspended' ? 'suspended' : 'active';
+    const accountStatus =
+      String(profileRecord.account_status || 'active') === 'suspended' ? 'suspended' : 'active';
     if (accountStatus !== 'active') {
       try {
         await client.auth.signOut();
@@ -247,6 +200,10 @@ export function createAuthService({
         extractFirstName(fullName, emailPrefix)
     );
 
+    const rawThemePref = meta.theme_preference;
+    const themePreference =
+      rawThemePref === 'light' || rawThemePref === 'dark' ? rawThemePref : null;
+
     return {
       user: {
         id: authUser.id,
@@ -255,26 +212,23 @@ export function createAuthService({
         fullName,
         role: profileRole,
         accountStatus,
+        themePreference,
       },
     };
   }
 
   async function getCurrentSession() {
-    const client = getSupabaseClient();
-    if (client) {
-      const { data: sessionData, error } = await client.auth.getSession();
-      if (error || !sessionData?.session?.user) {
-        recoveryMode = false;
-        return null;
-      }
-      const cb = parseRecoveryCallbackFromUrl();
-      if (cb.hasAccessToken && cb.type === 'recovery') {
-        recoveryMode = true;
-      }
-      return buildSupabaseSession(sessionData.session.user);
+    if (!supabaseClient) return null;
+    const { data: sessionData, error } = await supabaseClient.auth.getSession();
+    if (error || !sessionData?.session?.user) {
+      recoveryMode = false;
+      return null;
     }
-
-    return formatDemoSession(demoStore.getDemoState());
+    const cb = parseRecoveryCallbackFromUrl();
+    if (cb.hasAccessToken && cb.type === 'recovery') {
+      recoveryMode = true;
+    }
+    return buildSupabaseSession(sessionData.session.user);
   }
 
   /** @param {{ email: string; password: string }} creds */
@@ -284,35 +238,21 @@ export function createAuthService({
     runSessionCleanup();
 
     const client = getSupabaseClient();
-    if (client) {
-      localAuthPendingCount += 1;
-      try {
-        const { data, error } = await client.auth.signInWithPassword({
-          email: cleanEmail,
-          password,
-        });
-        if (error) throw new Error(error.message);
-        const authUser = data?.user || data?.session?.user;
-        if (authUser) {
-          return await buildSupabaseSession(authUser, { throwOnSuspended: true });
-        }
-        return await getCurrentSession();
-      } finally {
-        localAuthPendingCount = Math.max(0, localAuthPendingCount - 1);
+    localAuthPendingCount += 1;
+    try {
+      const { data, error } = await client.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+      if (error) throw new Error(error.message);
+      const authUser = data?.user || data?.session?.user;
+      if (authUser) {
+        return await buildSupabaseSession(authUser, { throwOnSuspended: true });
       }
+      return await getCurrentSession();
+    } finally {
+      localAuthPendingCount = Math.max(0, localAuthPendingCount - 1);
     }
-
-    const state = demoStore.getDemoState();
-    const user = (state.users || []).find((u) => u.email.toLowerCase() === cleanEmail);
-    if (!user || user.password !== password) {
-      throw new Error('Invalid email or password.');
-    }
-    if ((user.accountStatus || 'active') !== 'active') {
-      throw new Error('This account has been suspended. Contact an administrator.');
-    }
-
-    demoStore.setDemoCurrentUserId(user.id);
-    return getCurrentSession();
   }
 
   /** @param {{ firstName: string; lastName: string; fullName?: string; email: string; password: string }} creds */
@@ -328,55 +268,27 @@ export function createAuthService({
     runSessionCleanup();
 
     const client = getSupabaseClient();
-    if (client) {
-      localAuthPendingCount += 1;
-      try {
-        const { data, error } = await client.auth.signUp({
-          email: cleanEmail,
-          password,
-          options: {
-            data: {
-              first_name: resolvedFirst,
-              last_name: cleanLast,
-              full_name: cleanFull,
-            },
+    localAuthPendingCount += 1;
+    try {
+      const { data, error } = await client.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: {
+            first_name: resolvedFirst,
+            last_name: cleanLast,
+            full_name: cleanFull,
           },
-        });
-        if (error) throw new Error(error.message);
-        if (data?.session?.user) {
-          return buildSupabaseSession(data.session.user);
-        }
-        return getCurrentSession();
-      } finally {
-        localAuthPendingCount = Math.max(0, localAuthPendingCount - 1);
+        },
+      });
+      if (error) throw new Error(error.message);
+      if (data?.session?.user) {
+        return buildSupabaseSession(data.session.user);
       }
+      return getCurrentSession();
+    } finally {
+      localAuthPendingCount = Math.max(0, localAuthPendingCount - 1);
     }
-
-    const state = demoStore.getDemoState();
-    if ((state.users || []).some((u) => u.email.toLowerCase() === cleanEmail)) {
-      throw new Error('An account with that email already exists.');
-    }
-
-    /** @type {import('../../types/kord.d.ts').KordUser} */
-    const newUser = {
-      id: `user-${Date.now()}`,
-      email: cleanEmail,
-      firstName: resolvedFirst,
-      lastName: cleanLast,
-      fullName: cleanFull,
-      role: 'learner',
-      accountStatus: 'active',
-      password,
-      createdAt: new Date().toISOString(),
-    };
-
-    demoStore.updateDemoState((draft) => {
-      draft.users.push(newUser);
-      return draft;
-    });
-    demoStore.setDemoCurrentUserId(newUser.id);
-
-    return getCurrentSession();
   }
 
   /** @param {string} email */
@@ -390,26 +302,18 @@ export function createAuthService({
       'If an account exists for that email, reset instructions have been sent.';
 
     const client = getSupabaseClient();
-    if (client) {
-      const redirectTo = resolveAuthRedirectUrl('/reset-password');
-      const authApi = /** @type {import('../../types/kord.d.ts').SupabaseAuthLike} */ (
-        /** @type {unknown} */ (client.auth)
-      );
-      const result =
-        typeof authApi?.resetPasswordForEmail === 'function'
-          ? await authApi.resetPasswordForEmail(cleanEmail, { redirectTo })
-          : typeof authApi?.recoverPassword === 'function'
-            ? await authApi.recoverPassword(cleanEmail, { redirectTo })
-            : null;
-      if (result?.error) throw new Error(result.error.message);
-      return { sent: true, email: cleanEmail, note: neutralNote };
-    }
-
-    return {
-      sent: true,
-      email: cleanEmail,
-      note: neutralNote,
-    };
+    const redirectTo = resolveAuthRedirectUrl('/reset-password');
+    const authApi = /** @type {import('../../types/kord.d.ts').SupabaseAuthLike} */ (
+      /** @type {unknown} */ (client.auth)
+    );
+    const result =
+      typeof authApi?.resetPasswordForEmail === 'function'
+        ? await authApi.resetPasswordForEmail(cleanEmail, { redirectTo })
+        : typeof authApi?.recoverPassword === 'function'
+          ? await authApi.recoverPassword(cleanEmail, { redirectTo })
+          : null;
+    if (result?.error) throw new Error(result.error.message);
+    return { sent: true, email: cleanEmail, note: neutralNote };
   }
 
   /** @param {string} email */
@@ -422,12 +326,6 @@ export function createAuthService({
     runSessionCleanup();
 
     const client = getSupabaseClient();
-    if (!client) {
-      throw new Error(
-        'Google Sign-In requires a live Supabase connection and is unavailable in local demo mode.'
-      );
-    }
-
     if (typeof client.auth?.signInWithOAuth !== 'function') {
       throw new Error('Google Sign-In is unavailable in this environment.');
     }
@@ -490,12 +388,11 @@ export function createAuthService({
         };
       }
 
-      const client = getSupabaseClient();
-      if (!client) {
+      if (!supabaseClient) {
         stripRecoveryParamsFromUrl();
-        const msg = 'Google Sign-In callback cannot be verified in local demo mode.';
+        const msg = 'Google Sign-In callback cannot be verified without Supabase configuration.';
         processedOAuthCallbacks.set(cacheKey, { status: 'error', error: msg });
-        return { status: 'error', session: await getCurrentSession(), error: msg };
+        return { status: 'error', session: null, error: msg };
       }
 
       const preSession = await getCurrentSession();
@@ -508,7 +405,7 @@ export function createAuthService({
       }
 
       const authApi = /** @type {import('../../types/kord.d.ts').SupabaseAuthLike} */ (
-        /** @type {unknown} */ (client.auth)
+        /** @type {unknown} */ (supabaseClient.auth)
       );
       if (typeof authApi?.exchangeCodeForSession !== 'function') {
         stripRecoveryParamsFromUrl();
@@ -545,7 +442,7 @@ export function createAuthService({
 
         if (!hydrated) {
           try {
-            await client.auth.signOut();
+            await supabaseClient.auth.signOut();
           } catch {
             // Ignore secondary signOut failure
           }
@@ -613,13 +510,12 @@ export function createAuthService({
         return { status: 'invalid_link', session: await getCurrentSession(), error: msg };
       }
 
-      const client = getSupabaseClient();
-      const authApi = client
+      const authApi = supabaseClient
         ? /** @type {import('../../types/kord.d.ts').SupabaseAuthLike} */ (
-            /** @type {unknown} */ (client.auth)
+            /** @type {unknown} */ (supabaseClient.auth)
           )
         : null;
-      if (!client || typeof authApi?.verifyOtp !== 'function') {
+      if (!supabaseClient || typeof authApi?.verifyOtp !== 'function') {
         const msg = 'This password reset link is invalid or cannot be verified in this environment.';
         processedRecoveryCallbacks.set(cacheKey, { status: 'invalid_link', error: msg });
         return { status: 'invalid_link', session: await getCurrentSession(), error: msg };
@@ -663,12 +559,11 @@ export function createAuthService({
         };
       }
 
-      const client = getSupabaseClient();
-      if (!client) {
+      if (!supabaseClient) {
         stripRecoveryParamsFromUrl();
-        const msg = 'This password reset link is invalid or cannot be verified in demo mode.';
+        const msg = 'This password reset link cannot be verified without Supabase configuration.';
         processedRecoveryCallbacks.set(cacheKey, { status: 'invalid_link', error: msg });
-        return { status: 'invalid_link', session: await getCurrentSession(), error: msg };
+        return { status: 'invalid_link', session: null, error: msg };
       }
 
       const preSession = await getCurrentSession();
@@ -681,7 +576,7 @@ export function createAuthService({
       }
 
       const authApi = /** @type {import('../../types/kord.d.ts').SupabaseAuthLike} */ (
-        /** @type {unknown} */ (client.auth)
+        /** @type {unknown} */ (supabaseClient.auth)
       );
       if (typeof authApi?.exchangeCodeForSession !== 'function') {
         stripRecoveryParamsFromUrl();
@@ -747,29 +642,14 @@ export function createAuthService({
     }
 
     const client = getSupabaseClient();
-    if (client) {
-      const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-      if (sessionErr || !sessionData?.session?.user) {
-        throw new Error('Active password recovery or authenticated session required.');
-      }
-      const { error } = await client.auth.updateUser({ password: cleanPassword });
-      if (error) throw new Error(error.message);
-      recoveryMode = false;
-      stripRecoveryParamsFromUrl();
-      return getCurrentSession();
+    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+    if (sessionErr || !sessionData?.session?.user) {
+      throw new Error('Active password recovery or authenticated session required.');
     }
-
-    const currentUserId = demoStore.getDemoCurrentUserId();
-    if (!currentUserId) {
-      throw new Error('Active recovery or authenticated session required.');
-    }
-    demoStore.updateDemoState((draft) => {
-      const user = (draft.users || []).find((u) => u.id === currentUserId);
-      if (!user) throw new Error('User profile not found.');
-      user.password = cleanPassword;
-      return draft;
-    });
+    const { error } = await client.auth.updateUser({ password: cleanPassword });
+    if (error) throw new Error(error.message);
     recoveryMode = false;
+    stripRecoveryParamsFromUrl();
     return getCurrentSession();
   }
 
@@ -786,55 +666,29 @@ export function createAuthService({
     const cleanFull = String(fullName || '').trim();
 
     const client = getSupabaseClient();
-    if (client) {
-      const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-      if (sessionErr || !sessionData.session) {
-        throw new Error('Authentication required.');
-      }
-      const uid = sessionData.session.user.id;
-      const { data, error } = await client
-        .from('profiles')
-        .update({
-          first_name: cleanFirst,
-          full_name: cleanFull,
-        })
-        .eq('id', uid)
-        .select('id, email, first_name, full_name, role')
-        .single();
-      if (error) throw new Error(error.message);
-      const updated = /** @type {Record<string, unknown>} */ (data || {});
-      return {
-        id: String(updated.id || uid),
-        email: String(updated.email || ''),
-        firstName: String(updated.first_name || ''),
-        fullName: String(updated.full_name || ''),
-        role: updated.role === 'admin' ? 'admin' : 'learner',
-      };
-    }
-
-    const currentUserId = demoStore.getDemoCurrentUserId();
-    if (!currentUserId) {
+    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+    if (sessionErr || !sessionData.session) {
       throw new Error('Authentication required.');
     }
-
-    /** @type {Omit<import('../../types/kord.d.ts').KordUser, 'accountStatus'> | null} */
-    let updatedUser = null;
-    demoStore.updateDemoState((draft) => {
-      const user = (draft.users || []).find((u) => u.id === currentUserId);
-      if (!user) throw new Error('User profile not found.');
-      if (cleanFirst) user.firstName = cleanFirst;
-      if (cleanFull) user.fullName = cleanFull;
-      updatedUser = {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        fullName: user.fullName,
-        role: user.role,
-      };
-      return draft;
-    });
-
-    return updatedUser;
+    const uid = sessionData.session.user.id;
+    const { data, error } = await client
+      .from('profiles')
+      .update({
+        first_name: cleanFirst,
+        full_name: cleanFull,
+      })
+      .eq('id', uid)
+      .select('id, email, first_name, full_name, role')
+      .single();
+    if (error) throw new Error(error.message);
+    const updated = /** @type {Record<string, unknown>} */ (data || {});
+    return {
+      id: String(updated.id || uid),
+      email: String(updated.email || ''),
+      firstName: String(updated.first_name || ''),
+      fullName: String(updated.full_name || ''),
+      role: updated.role === 'admin' ? 'admin' : 'learner',
+    };
   }
 
   async function signOut() {
@@ -842,17 +696,12 @@ export function createAuthService({
     runSessionCleanup();
 
     const client = getSupabaseClient();
-    if (client) {
-      localAuthPendingCount += 1;
-      try {
-        await client.auth.signOut();
-      } finally {
-        localAuthPendingCount = Math.max(0, localAuthPendingCount - 1);
-      }
-      return;
+    localAuthPendingCount += 1;
+    try {
+      await client.auth.signOut();
+    } finally {
+      localAuthPendingCount = Math.max(0, localAuthPendingCount - 1);
     }
-
-    demoStore.setDemoCurrentUserId(null);
   }
 
   function isPasswordRecoveryMode() {
@@ -864,100 +713,79 @@ export function createAuthService({
    * @returns {() => void}
    */
   function subscribeAuthChanges(listener) {
-    if (typeof listener !== 'function') return () => {};
+    if (typeof listener !== 'function' || !supabaseClient) return () => {};
 
-    const client = getSupabaseClient();
-    if (client) {
-      let active = true;
-      let eventSeq = 0;
+    let active = true;
+    let eventSeq = 0;
 
-      const { data } = client.auth.onAuthStateChange((event, rawSession) => {
-        if (!active) return;
-        const seq = ++eventSeq;
-        const initiatedLocally = localAuthPendingCount > 0;
+    const { data } = supabaseClient.auth.onAuthStateChange((event, rawSession) => {
+      if (!active) return;
+      const seq = ++eventSeq;
+      const initiatedLocally = localAuthPendingCount > 0;
 
-        // Schedule async profile hydration outside Supabase's internal auth lock
-        Promise.resolve().then(async () => {
-          if (!active || seq !== eventSeq) return;
+      // Schedule async profile hydration outside Supabase's internal auth lock
+      Promise.resolve().then(async () => {
+        if (!active || seq !== eventSeq) return;
 
-          if (event === 'SIGNED_OUT') {
-            recoveryMode = false;
-            runSessionCleanup();
-            listener({
-              event: 'SIGNED_OUT',
-              rawEvent: event,
-              session: null,
-              crossTab: !initiatedLocally,
-            });
-            return;
-          }
-
-          if (event === 'PASSWORD_RECOVERY') {
-            recoveryMode = true;
-          } else if (event === 'SIGNED_IN') {
-            const cb = parseRecoveryCallbackFromUrl();
-            if (!(cb.hasAccessToken && cb.type === 'recovery')) {
-              recoveryMode = false;
-            }
-          }
-
-          const resolvedSession = rawSession?.user
-            ? await buildSupabaseSession(rawSession.user)
-            : null;
-
-          if (!active || seq !== eventSeq) return;
-
+        if (event === 'SIGNED_OUT') {
+          recoveryMode = false;
+          runSessionCleanup();
           listener({
-            event,
+            event: 'SIGNED_OUT',
             rawEvent: event,
-            session: resolvedSession,
+            session: null,
             crossTab: !initiatedLocally,
           });
+          return;
+        }
+
+        if (event === 'PASSWORD_RECOVERY') {
+          recoveryMode = true;
+        } else if (event === 'SIGNED_IN') {
+          const cb = parseRecoveryCallbackFromUrl();
+          if (!(cb.hasAccessToken && cb.type === 'recovery')) {
+            recoveryMode = false;
+          }
+        }
+
+        const resolvedSession = rawSession?.user
+          ? await buildSupabaseSession(rawSession.user)
+          : null;
+
+        if (!active || seq !== eventSeq) return;
+
+        listener({
+          event,
+          rawEvent: event,
+          session: resolvedSession,
+          crossTab: !initiatedLocally,
         });
       });
-
-      return () => {
-        active = false;
-        data?.subscription?.unsubscribe?.();
-      };
-    }
-
-    let lastSession = formatDemoSession(demoStore.getDemoState());
-    return demoStore.subscribeDemoState((nextState, meta = {}) => {
-      const nextSession = formatDemoSession(nextState);
-      const prevId = lastSession?.user?.id || null;
-      const prevRole = lastSession?.user?.role || null;
-      const nextId = nextSession?.user?.id || null;
-      const nextRole = nextSession?.user?.role || null;
-
-      if (!meta.fromStorageEvent && prevId === nextId && prevRole === nextRole) {
-        return;
-      }
-
-      lastSession = nextSession;
-
-      let event = 'USER_UPDATED';
-      if (!nextId && prevId) {
-        recoveryMode = false;
-        event = 'SIGNED_OUT';
-      } else if (nextId && nextId !== prevId) {
-        recoveryMode = false;
-        event = 'SIGNED_IN';
-      } else if (!nextId && !prevId) {
-        event = 'SIGNED_OUT';
-      }
-
-      if (prevId !== nextId || prevRole !== nextRole) {
-        runSessionCleanup();
-      }
-
-      listener({
-        event,
-        rawEvent: meta.fromStorageEvent ? 'STORAGE_SYNC' : 'LOCAL_MUTATION',
-        session: nextSession,
-        crossTab: Boolean(meta.fromStorageEvent),
-      });
     });
+
+    return () => {
+      active = false;
+      data?.subscription?.unsubscribe?.();
+    };
+  }
+
+  /**
+   * Persist user's theme preference in Supabase Auth user_metadata without modifying DB schema.
+   * @param {'light' | 'dark'} theme
+   * @returns {Promise<'light' | 'dark' | null>}
+   */
+  async function saveThemePreference(theme) {
+    if (theme !== 'light' && theme !== 'dark') return null;
+    if (!supabaseClient) return null;
+    const { data: sessionData, error: sessionErr } = await supabaseClient.auth.getSession();
+    if (sessionErr || !sessionData?.session?.user) return null;
+    const { error } = await supabaseClient.auth.updateUser({
+      data: { theme_preference: theme },
+    });
+    if (error) {
+      return null;
+    }
+    return theme;
   }
 
   return {
@@ -971,6 +799,7 @@ export function createAuthService({
     resolvePasswordRecoverySession,
     updatePassword,
     updateOwnProfile,
+    saveThemePreference,
     signOut,
     isPasswordRecoveryMode,
     subscribeAuthChanges,
@@ -989,6 +818,7 @@ export const requestPasswordReset = defaultAuthService.requestPasswordReset;
 export const resolvePasswordRecoverySession = defaultAuthService.resolvePasswordRecoverySession;
 export const updatePassword = defaultAuthService.updatePassword;
 export const updateOwnProfile = defaultAuthService.updateOwnProfile;
+export const saveThemePreference = defaultAuthService.saveThemePreference;
 export const signOut = defaultAuthService.signOut;
 export const isPasswordRecoveryMode = defaultAuthService.isPasswordRecoveryMode;
 export const subscribeAuthChanges = defaultAuthService.subscribeAuthChanges;
@@ -996,41 +826,23 @@ export const subscribeAuthChanges = defaultAuthService.subscribeAuthChanges;
 // =========================================================================
 // Protected Admin User Governance & Audit History APIs
 // =========================================================================
-/** @returns {Promise<Omit<import('../../types/kord.d.ts').KordUser, 'password' | 'lastName'>[]>} */
-export async function adminListUsers() {
-  if (!isDemoMode && supabase) {
-    const { data, error } = await supabase.rpc('admin_list_users');
-    if (error) throw new Error(error.message);
-    return (/** @type {Record<string, unknown>[]} */ (data || [])).map((u) => ({
-      id: String(u.id || ''),
-      email: String(u.email || ''),
-      firstName: String(u.first_name || ''),
-      fullName: String(u.full_name || ''),
-      role: u.role === 'admin' ? 'admin' : 'learner',
-      accountStatus: u.account_status === 'suspended' ? 'suspended' : 'active',
-      createdAt: u.created_at ? String(u.created_at) : undefined,
-    }));
-  }
-
-  const state = getDemoState();
-  const actorId = getDemoCurrentUserId();
-  const actor = (state.users || []).find((u) => u.id === actorId);
-  if (!actor || actor.role !== 'admin' || (actor.accountStatus || 'active') !== 'active') {
-    throw new Error('Administrator access required.');
-  }
-
-  return (state.users || [])
-    .slice()
-    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
-    .map((u) => ({
-      id: u.id,
-      email: u.email,
-      firstName: u.firstName || '',
-      fullName: u.fullName || '',
-      role: u.role === 'admin' ? 'admin' : 'learner',
-      accountStatus: u.accountStatus || 'active',
-      createdAt: u.createdAt,
-    }));
+/**
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ * @returns {Promise<Omit<import('../../types/kord.d.ts').KordUser, 'lastName'>[]>}
+ */
+export async function adminListUsers(clientOverride = supabase) {
+  const client = requireSupabaseClient(clientOverride);
+  const { data, error } = await client.rpc('admin_list_users');
+  if (error) throw new Error(error.message);
+  return (/** @type {Record<string, unknown>[]} */ (data || [])).map((u) => ({
+    id: String(u.id || ''),
+    email: String(u.email || ''),
+    firstName: String(u.first_name || ''),
+    fullName: String(u.full_name || ''),
+    role: u.role === 'admin' ? 'admin' : 'learner',
+    accountStatus: u.account_status === 'suspended' ? 'suspended' : 'active',
+    createdAt: u.created_at ? String(u.created_at) : undefined,
+  }));
 }
 
 /**
@@ -1040,117 +852,50 @@ export async function adminListUsers() {
  *   reason?: string;
  *   actorId?: string | null;
  * }} opts
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
  */
-export async function adminSetAccountStatus({
-  targetUserId,
-  newStatus,
-  reason = '',
-  actorId = null,
-}) {
+export async function adminSetAccountStatus(
+  { targetUserId, newStatus, reason = '' },
+  clientOverride = supabase
+) {
   if (!['active', 'suspended'].includes(newStatus)) {
     throw new Error('Invalid account status: must be active or suspended.');
   }
   const cleanReason = String(reason || '').trim();
-
-  if (!isDemoMode && supabase) {
-    const { data, error } = await supabase.rpc('admin_set_account_status', {
-      p_target_user_id: targetUserId,
-      p_new_status: newStatus,
-      p_reason: cleanReason,
-    });
-    if (error) throw new Error(error.message);
-    return data;
-  }
-
-  /** @type {Omit<import('../../types/kord.d.ts').KordUser, 'password' | 'lastName'> | null} */
-  let updatedUser = null;
-  updateDemoState((draft) => {
-    const resolvedActorId = actorId || getDemoCurrentUserId();
-    const actor = (draft.users || []).find((u) => u.id === resolvedActorId);
-    if (!actor || actor.role !== 'admin' || (actor.accountStatus || 'active') !== 'active') {
-      throw new Error('Administrator access required.');
-    }
-
-    const target = (draft.users || []).find((u) => u.id === targetUserId);
-    if (!target) {
-      throw new Error('Target user profile not found.');
-    }
-    if (target.id === actor.id) {
-      throw new Error('Administrators cannot suspend or modify their own account status.');
-    }
-    if (target.role === 'admin') {
-      throw new Error('Service role authorization required to modify another administrator account status.');
-    }
-
-    const prevStatus = target.accountStatus || 'active';
-    target.accountStatus = newStatus;
-
-    appendDemoAuditLog(draft, {
-      actorId: actor.id,
-      action: 'profile_status_changed',
-      targetTable: 'profiles',
-      targetId: target.id,
-      beforeData: { role: target.role, accountStatus: prevStatus },
-      afterData: { role: target.role, accountStatus: newStatus },
-    });
-
-    if (cleanReason) {
-      appendDemoAuditLog(draft, {
-        actorId: actor.id,
-        action: 'account_status_reason_noted',
-        targetTable: 'profiles',
-        targetId: target.id,
-        beforeData: null,
-        afterData: { accountStatus: newStatus, reason: cleanReason.slice(0, 300) },
-      });
-    }
-
-    updatedUser = {
-      id: target.id,
-      email: target.email,
-      firstName: target.firstName || '',
-      fullName: target.fullName || '',
-      role: target.role,
-      accountStatus: target.accountStatus,
-      createdAt: target.createdAt,
-    };
-    return draft;
+  const client = requireSupabaseClient(clientOverride);
+  const { data, error } = await client.rpc('admin_set_account_status', {
+    p_target_user_id: targetUserId,
+    p_new_status: newStatus,
+    p_reason: cleanReason,
   });
-
-  return updatedUser;
+  if (error) throw new Error(error.message);
+  return data;
 }
 
-/** @param {{ limit?: number }} [opts] */
-export async function adminListAuditLogs({ limit = 100 } = {}) {
+/**
+ * @param {{
+ *   limit?: number;
+ *   supabaseClient?: import('../../types/kord.d.ts').AppSupabaseClient | null;
+ * }} [opts]
+ */
+export async function adminListAuditLogs({ limit = 100, supabaseClient = supabase } = {}) {
   const safeLimit = Math.max(1, Math.min(250, Number(limit || 100)));
-
-  if (!isDemoMode && supabase) {
-    const { data, error } = await supabase
-      .from('admin_audit_logs')
-      .select('id, actor_id, actor_role, action, target_table, target_id, before_data, after_data, created_at')
-      .order('created_at', { ascending: false })
-      .limit(safeLimit);
-    if (error) throw new Error(error.message);
-    return (data || []).map((row) => ({
-      id: row.id,
-      actorId: row.actor_id,
-      actorRole: row.actor_role,
-      action: row.action,
-      targetTable: row.target_table,
-      targetId: row.target_id,
-      beforeData: row.before_data,
-      afterData: row.after_data,
-      createdAt: row.created_at,
-    }));
-  }
-
-  const state = getDemoState();
-  const actorId = getDemoCurrentUserId();
-  const actor = (state.users || []).find((u) => u.id === actorId);
-  if (!actor || actor.role !== 'admin' || (actor.accountStatus || 'active') !== 'active') {
-    throw new Error('Administrator access required.');
-  }
-
-  return (state.adminAuditLogs || []).slice(0, safeLimit);
+  const client = requireSupabaseClient(supabaseClient);
+  const { data, error } = await client
+    .from('admin_audit_logs')
+    .select('id, actor_id, actor_role, action, target_table, target_id, before_data, after_data, created_at')
+    .order('created_at', { ascending: false })
+    .limit(safeLimit);
+  if (error) throw new Error(error.message);
+  return (data || []).map((row) => ({
+    id: row.id,
+    actorId: row.actor_id,
+    actorRole: row.actor_role,
+    action: row.action,
+    targetTable: row.target_table,
+    targetId: row.target_id,
+    beforeData: row.before_data,
+    afterData: row.after_data,
+    createdAt: row.created_at,
+  }));
 }
-

@@ -1,6 +1,17 @@
-import { getQuizForLearner, getQuizAttempts, startQuizSession, submitQuiz } from '../../lib/repositories/quizRepository.js';
+import {
+  getQuizForLearner,
+  getQuizAttempts,
+  startQuizSession,
+  saveQuizDraftAnswers,
+  submitQuiz,
+} from '../../lib/repositories/quizRepository.js';
 import { resolveCourseHierarchy, renderHierarchyGuard } from '../../lib/courseNavigation.js';
-import { isManualQuestionType } from '../../lib/assessmentEngine.js';
+import {
+  isManualQuestionType,
+  isAnswerProvided,
+  computeAssessmentDurationSeconds,
+  formatTimerSeconds,
+} from '../../lib/assessmentEngine.js';
 import { buildIdempotencyKey } from '../../lib/idempotency.js';
 import { ASSESSMENT_TYPES } from '../../lib/constants.js';
 import { escapeHtml, formatDateTime } from '../../lib/formatters.js';
@@ -9,26 +20,44 @@ import { renderCourseBreadcrumbs, renderCourseOutlineDrawer, bindCourseOutlineDr
 import { renderProgressRail, renderStatusBadge, renderErrorState } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
 
-/** @type {Record<string, import('../../types/kord.d.ts').QuizAttempt>} */
+/** @type {Record<string, { result: import('../../types/kord.d.ts').QuizAttempt; questions: import('../../types/kord.d.ts').QuizQuestion[]; optionOrders?: Record<string, number[]> | null }>} */
 let lastResultByQuiz = {};
 /** @type {Record<string, number[]>} */
 let activeOrderByQuizQuestion = {};
 /** @type {Record<string, boolean>} */
 let restartRequestedByQuiz = {};
+/** @type {Record<string, boolean>} */
+let newAttemptRequestedByQuiz = {};
 
 registerSessionCleanup(() => {
   lastResultByQuiz = {};
   activeOrderByQuizQuestion = {};
   restartRequestedByQuiz = {};
+  newAttemptRequestedByQuiz = {};
 });
+
+/**
+ * Resolves the display-space index for a canonical answer key or submitted answer when options were shuffled.
+ * @param {number | null | undefined} canonicalIdx
+ * @param {number[] | null | undefined} optionOrder
+ * @returns {number | null}
+ */
+function canonicalToDisplayIndex(canonicalIdx, optionOrder) {
+  if (canonicalIdx === null || canonicalIdx === undefined) return null;
+  if (!Array.isArray(optionOrder) || optionOrder.length === 0) return Number(canonicalIdx);
+  const found = optionOrder.indexOf(Number(canonicalIdx));
+  return found >= 0 ? found : Number(canonicalIdx);
+}
 
 /**
  * @param {import('../../types/kord.d.ts').QuizQuestion} q
  * @param {number} idx
  * @param {import('../../types/kord.d.ts').QuizAttemptResultItem | undefined} res
  * @param {string} quizId
+ * @param {unknown} [draftValue]
+ * @param {number[] | null} [optionOrder]
  */
-function renderQuestionInput(q, idx, res, quizId) {
+function renderQuestionInput(q, idx, res, quizId, draftValue, optionOrder = null) {
   const type = q.questionType || 'multiple_choice';
   const contextHtml = q.contextText
     ? `<div style="padding:10px 12px; border-radius:var(--radius-sm); background:var(--color-bg); border:1px solid var(--color-border); font-size:13.5px; color:var(--color-text-secondary); white-space:pre-line;">
@@ -37,10 +66,18 @@ function renderQuestionInput(q, idx, res, quizId) {
     : '';
 
   let controlHtml;
+  const effectiveDraft = res ? res.submittedAnswer : draftValue;
 
   if (type === 'multiple_select') {
-    const selectedArr = Array.isArray(res?.submittedAnswer) ? res.submittedAnswer.map(Number) : [];
-    const expectedArr = Array.isArray(res?.answerConfig?.correctIndices) ? res.answerConfig.correctIndices : [];
+    const selectedCanonArr = Array.isArray(res?.submittedAnswer) ? res.submittedAnswer.map(Number) : [];
+    const selectedDisplayArr = res
+      ? selectedCanonArr.map((ci) => canonicalToDisplayIndex(ci, optionOrder))
+      : Array.isArray(draftValue)
+        ? draftValue.map(Number)
+        : [];
+    const expectedCanonArr = Array.isArray(res?.answerConfig?.correctIndices) ? res.answerConfig.correctIndices : [];
+    const expectedDisplayArr = expectedCanonArr.map((ci) => canonicalToDisplayIndex(ci, optionOrder));
+
     controlHtml = `
       <div style="font-size:12px; color:var(--color-text-muted);">Select all that apply</div>
       <div style="display:flex; flex-direction:column; gap:8px;">
@@ -48,13 +85,13 @@ function renderQuestionInput(q, idx, res, quizId) {
           .map((opt, optIdx) => {
             let optClass = '';
             if (res) {
-              if (expectedArr.includes(optIdx)) optClass = 'is-correct';
-              else if (selectedArr.includes(optIdx) && !expectedArr.includes(optIdx)) optClass = 'is-wrong';
+              if (expectedDisplayArr.includes(optIdx)) optClass = 'is-correct';
+              else if (selectedDisplayArr.includes(optIdx) && !expectedDisplayArr.includes(optIdx)) optClass = 'is-wrong';
             }
-            const checked = selectedArr.includes(optIdx);
+            const checked = selectedDisplayArr.includes(optIdx);
             return `
               <label class="quiz-option ${optClass} ${checked ? 'is-selected' : ''}">
-                <input type="checkbox" name="q_${escapeHtml(q.id)}" value="${optIdx}" ${checked ? 'checked' : ''} />
+                <input type="checkbox" name="q_${escapeHtml(q.id)}" value="${optIdx}" ${checked ? 'checked' : ''} ${res ? 'disabled' : ''} />
                 <span style="font-size:14px;">${escapeHtml(opt)}</span>
               </label>
             `;
@@ -63,10 +100,10 @@ function renderQuestionInput(q, idx, res, quizId) {
       </div>
     `;
   } else if (type === 'fill_blank') {
-    const val = typeof res?.submittedAnswer === 'string' ? res.submittedAnswer : '';
+    const val = typeof effectiveDraft === 'string' ? effectiveDraft : '';
     controlHtml = `
       <div class="field">
-        <input class="input" type="text" name="q_text_${escapeHtml(q.id)}" data-question-input="${escapeHtml(q.id)}" placeholder="Type your exact answer…" value="${escapeHtml(val)}" />
+        <input class="input" type="text" name="q_text_${escapeHtml(q.id)}" data-question-input="${escapeHtml(q.id)}" placeholder="Type your exact answer…" value="${escapeHtml(val)}" ${res ? 'readonly' : ''} />
       </div>
       ${
         res?.answerConfig?.acceptedAnswers?.length
@@ -76,22 +113,28 @@ function renderQuestionInput(q, idx, res, quizId) {
     `;
   } else if (type === 'ordering') {
     const key = `${quizId}:${q.id}`;
-    if (!activeOrderByQuizQuestion[key]) {
+    if (Array.isArray(draftValue) && draftValue.length === (q.options || []).length && !activeOrderByQuizQuestion[key]) {
+      activeOrderByQuizQuestion[key] = draftValue.map(Number);
+    } else if (!activeOrderByQuizQuestion[key]) {
       activeOrderByQuizQuestion[key] = (q.options || []).map((_, i) => i);
     }
     const order = activeOrderByQuizQuestion[key];
     controlHtml = `
-      <div style="font-size:12px; color:var(--color-text-muted);">Arrange these steps in the correct sequence using Move Up / Move Down</div>
+      <div style="font-size:12px; color:var(--color-text-muted);">Arrange these steps in the correct sequence using Up / Down</div>
       <div style="display:flex; flex-direction:column; gap:6px;" data-order-list="${escapeHtml(q.id)}">
         ${order
           .map(
             (optIdx, pos) => `
           <div class="order-item-row" data-order-idx="${optIdx}">
             <span style="font-size:14px;"><strong class="mono-num">${pos + 1}.</strong> ${escapeHtml(q.options?.[optIdx] || '')}</span>
-            <div style="display:flex; gap:4px;">
-              <button type="button" class="btn btn-secondary btn-sm" data-move-order="${escapeHtml(q.id)}" data-pos="${pos}" data-dir="-1" ${pos === 0 ? 'disabled' : ''}>Up</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-move-order="${escapeHtml(q.id)}" data-pos="${pos}" data-dir="1" ${pos === order.length - 1 ? 'disabled' : ''}>Down</button>
-            </div>
+            ${
+              res
+                ? ''
+                : `<div style="display:flex; gap:4px;">
+                    <button type="button" class="btn btn-secondary btn-sm" data-move-order="${escapeHtml(q.id)}" data-pos="${pos}" data-dir="-1" ${pos === 0 ? 'disabled' : ''}>Up</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-move-order="${escapeHtml(q.id)}" data-pos="${pos}" data-dir="1" ${pos === order.length - 1 ? 'disabled' : ''}>Down</button>
+                  </div>`
+            }
           </div>
         `
           )
@@ -99,7 +142,7 @@ function renderQuestionInput(q, idx, res, quizId) {
       </div>
     `;
   } else if (type === 'short_answer' || type === 'long_form' || type === 'practical_submission') {
-    const val = typeof res?.submittedAnswer === 'string' ? res.submittedAnswer : '';
+    const val = typeof effectiveDraft === 'string' ? effectiveDraft : '';
     const minH = type === 'long_form' ? '140px' : '82px';
     const placeholder =
       type === 'practical_submission'
@@ -109,23 +152,34 @@ function renderQuestionInput(q, idx, res, quizId) {
           : 'Write a concise 1–3 sentence response…';
     controlHtml = `
       <div style="font-size:12px; color:var(--color-amber); font-weight:600;">Manually graded by administrator after submission</div>
-      <textarea class="textarea" name="q_text_${escapeHtml(q.id)}" data-question-input="${escapeHtml(q.id)}" style="min-height:${minH};" placeholder="${placeholder}">${escapeHtml(val)}</textarea>
+      <textarea class="textarea" name="q_text_${escapeHtml(q.id)}" data-question-input="${escapeHtml(q.id)}" style="min-height:${minH};" placeholder="${placeholder}" ${res ? 'readonly' : ''}>${escapeHtml(val)}</textarea>
     `;
   } else {
     // multiple_choice, true_false, scenario, case_study
     const options = type === 'true_false' && (!q.options || q.options.length === 0) ? ['True', 'False'] : q.options || [];
+    const selectedDisplayIdx = res
+      ? canonicalToDisplayIndex(res.selectedIndex, optionOrder)
+      : draftValue !== undefined && draftValue !== null && draftValue !== ''
+        ? Number(draftValue)
+        : null;
+    const correctDisplayIdx =
+      res && !res.pendingReview && res.correctIndex !== null && res.correctIndex !== undefined
+        ? canonicalToDisplayIndex(res.correctIndex, optionOrder)
+        : null;
+
     controlHtml = `
       <div style="display:flex; flex-direction:column; gap:8px;">
         ${options
           .map((opt, optIdx) => {
             let optClass = '';
-            if (res && !res.pendingReview && res.correctIndex !== null && res.correctIndex !== undefined) {
-              if (optIdx === res.correctIndex) optClass = 'is-correct';
-              else if (optIdx === res.selectedIndex && !res.isCorrect) optClass = 'is-wrong';
+            if (res && !res.pendingReview && correctDisplayIdx !== null) {
+              if (optIdx === correctDisplayIdx) optClass = 'is-correct';
+              else if (optIdx === selectedDisplayIdx && !res.isCorrect) optClass = 'is-wrong';
             }
+            const isChecked = selectedDisplayIdx === optIdx;
             return `
-              <label class="quiz-option ${optClass} ${res && res.selectedIndex === optIdx ? 'is-selected' : ''}">
-                <input type="radio" name="q_${escapeHtml(q.id)}" value="${optIdx}" ${res && res.selectedIndex === optIdx ? 'checked' : ''} />
+              <label class="quiz-option ${optClass} ${isChecked ? 'is-selected' : ''}">
+                <input type="radio" name="q_${escapeHtml(q.id)}" value="${optIdx}" ${isChecked ? 'checked' : ''} ${res ? 'disabled' : ''} />
                 <span style="font-size:14px;">${escapeHtml(opt)}</span>
               </label>
             `;
@@ -136,7 +190,7 @@ function renderQuestionInput(q, idx, res, quizId) {
   }
 
   return `
-    <section class="card" style="display:flex; flex-direction:column; gap:12px;">
+    <section class="card" id="q-card-${idx + 1}" style="display:flex; flex-direction:column; gap:12px;">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
         <div style="font-weight:600; color:var(--color-navy);">
           <span class="mono-num">${idx + 1}.</span> ${escapeHtml(q.prompt)}
@@ -147,17 +201,21 @@ function renderQuestionInput(q, idx, res, quizId) {
       ${controlHtml}
       ${
         res
-          ? res.pendingReview
-            ? `<div class="pop-in" style="padding:10px 12px; border-radius:6px; font-size:13px; background:var(--color-amber-bg); color:var(--color-navy);">
-                <strong>Submitted for review:</strong> ${escapeHtml(res.explanation || 'Your written response is queued for administrator grading.')}
+          ? res.isUnanswered
+            ? `<div class="pop-in" style="padding:10px 12px; border-radius:6px; font-size:13px; background:var(--color-amber-bg); color:var(--color-text);">
+                <strong>Unanswered:</strong> ${res.explanation ? escapeHtml(res.explanation) : 'No response recorded before submission.'}
               </div>`
-            : res.explanation === null || res.explanation === undefined
-              ? `<div class="pop-in" style="padding:10px 12px; border-radius:6px; font-size:13px; background:var(--color-bg); border:1px solid var(--color-border); color:var(--color-text-secondary);">
-                  <strong>Answer key withheld:</strong> Pass this assessment or complete your remaining attempts to unlock detailed solutions and explanations.
+            : res.pendingReview
+              ? `<div class="pop-in" style="padding:10px 12px; border-radius:6px; font-size:13px; background:var(--color-amber-bg); color:var(--color-navy);">
+                  <strong>Submitted for review:</strong> ${escapeHtml(res.explanation || 'Your written response is queued for administrator grading.')}
                 </div>`
-              : `<div class="pop-in" style="padding:10px 12px; border-radius:6px; font-size:13px; background:${res.isCorrect ? 'var(--color-green-bg)' : 'var(--color-amber-bg)'}; color:var(--color-text);">
-                  <strong>${res.isCorrect ? 'Correct:' : 'Explanation:'}</strong> ${escapeHtml(res.explanation)}
-                </div>`
+              : res.explanation === null || res.explanation === undefined
+                ? `<div class="pop-in" style="padding:10px 12px; border-radius:6px; font-size:13px; background:var(--color-bg); border:1px solid var(--color-border); color:var(--color-text-secondary);">
+                    <strong>Answer key withheld:</strong> Pass this assessment or complete your remaining attempts to unlock detailed solutions and explanations.
+                  </div>`
+                : `<div class="pop-in" style="padding:10px 12px; border-radius:6px; font-size:13px; background:${res.isCorrect ? 'var(--color-green-bg)' : 'var(--color-amber-bg)'}; color:var(--color-text);">
+                    <strong>${res.isCorrect ? 'Correct:' : 'Explanation:'}</strong> ${escapeHtml(res.explanation)}
+                  </div>`
           : ''
       }
     </section>
@@ -198,8 +256,8 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
       html: renderErrorState({
         title: 'Assessment not found',
         message: courseCtx
-          ? 'This assessment does not belong to the requested course.'
-          : 'We could not locate this assessment.',
+          ? 'This assessment does not belong to the requested course or is currently unpublished.'
+          : 'We could not locate this published assessment.',
       }),
       bind() {},
     };
@@ -224,30 +282,69 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
   }
 
   const attempts = await getQuizAttempts(userId, quiz.id);
-  const latestResult = lastResultByQuiz[quiz.id] || null;
-
-  const quizQuestions = quiz.questions || [];
-  const displayQuestions = quiz.shuffleQuestions
-    ? quizQuestions.slice().sort((a, b) => a.id.localeCompare(b.id))
-    : quizQuestions;
+  const completedView = lastResultByQuiz[quiz.id] || null;
+  const latestResult = completedView?.result || null;
 
   const activeCourse = courseCtx?.status === 'ok' ? courseCtx.course : quiz.course;
+  const backToLessonPath =
+    activeCourse?.slug && quiz.phaseId && quiz.lessonId
+      ? `/courses/${activeCourse.slug}/phases/${quiz.phaseId}/lessons/${quiz.lessonId}`
+      : null;
   const backToPhasePath =
     activeCourse?.slug && quiz.phaseId ? `/courses/${activeCourse.slug}/phases/${quiz.phaseId}` : null;
   const backPath =
+    backToLessonPath ||
     backToPhasePath ||
     (activeCourse?.slug ? `/courses/${activeCourse.slug}` : quiz.skill?.slug ? `/skills/${quiz.skill.slug}` : '/skills');
   const typeMeta = ASSESSMENT_TYPES.find((t) => t.key === quiz.quizType);
   const attemptsLeft = quiz.maxAttempts ? Math.max(0, quiz.maxAttempts - attempts.length) : null;
   const isLocked = quiz.maxAttempts !== null && quiz.maxAttempts !== undefined && attemptsLeft !== null && attemptsLeft <= 0;
-  const initialAnswered = latestResult ? displayQuestions.length : 0;
 
   let quizSession = null;
-  if (!isLocked && quiz.timeLimitMinutes && Number(quiz.timeLimitMinutes) > 0) {
+  let sessionLoadError = '';
+  if (!isLocked && !latestResult) {
     const shouldRestart = Boolean(restartRequestedByQuiz[quiz.id]);
+    const shouldForceNew = Boolean(newAttemptRequestedByQuiz[quiz.id]);
     delete restartRequestedByQuiz[quiz.id];
-    quizSession = await startQuizSession(userId, quiz.id, { restartExpired: shouldRestart });
+    delete newAttemptRequestedByQuiz[quiz.id];
+    try {
+      quizSession = await startQuizSession(userId, quiz.id, {
+        restartExpired: shouldRestart,
+        forceNew: shouldForceNew,
+      });
+    } catch (err) {
+      sessionLoadError = err instanceof Error ? err.message : 'Unable to start assessment session.';
+    }
   }
+
+  if (sessionLoadError && !latestResult) {
+    return {
+      html: renderErrorState({
+        title: 'Assessment unavailable',
+        message: sessionLoadError,
+        backHref: backPath,
+        backLabel: 'Return to course',
+      }),
+      bind() {},
+    };
+  }
+
+  const sessionQuestions = Array.isArray(quizSession?.questions) && quizSession.questions.length > 0
+    ? quizSession.questions
+    : null;
+  const displayQuestions = latestResult
+    ? completedView.questions
+    : sessionQuestions || quiz.questions || [];
+  const optionOrdersMap = latestResult
+    ? completedView.optionOrders || {}
+    : quizSession?.optionOrders || {};
+  const draftAnswers = quizSession?.draftAnswers || {};
+
+  const configuredCount = displayQuestions.length || Number(quiz.questionCount || 0);
+  const totalDurationSeconds =
+    Number(quizSession?.durationSeconds || 0) ||
+    computeAssessmentDurationSeconds(Math.max(1, configuredCount), quiz.secondsPerQuestion || 20);
+
   const isSessionExpired = Boolean(quizSession?.expired);
   const remainingSeconds =
     quizSession?.expiresAt && !isSessionExpired
@@ -259,11 +356,13 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
               1000
           )
         )
-      : quiz.timeLimitMinutes
-        ? Number(quiz.timeLimitMinutes) * 60
-        : 0;
-  const initialTimerMins = Math.floor(remainingSeconds / 60);
-  const initialTimerSecs = String(remainingSeconds % 60).padStart(2, '0');
+      : totalDurationSeconds;
+
+  const initialAnswered = latestResult
+    ? displayQuestions.length - Number(latestResult.unansweredCount || 0)
+    : displayQuestions.filter((q) => isAnswerProvided(q.questionType || 'multiple_choice', draftAnswers[q.id])).length;
+
+  const hasPassThreshold = quiz.passPercent !== null && quiz.passPercent !== undefined;
 
   const breadcrumbItems = activeCourse?.slug
     ? [
@@ -273,6 +372,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
           : []),
         { label: activeCourse.title || 'Course', href: `/courses/${activeCourse.slug}` },
         ...(backToPhasePath ? [{ label: 'Phase overview', href: backToPhasePath }] : []),
+        ...(backToLessonPath ? [{ label: 'Lesson', href: backToLessonPath }] : []),
         { label: quiz.title },
       ]
     : null;
@@ -296,25 +396,27 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
           `
           : `
             <div style="margin-bottom:14px;">
-              <a href="${escapeHtml(backPath)}" data-link style="font-size:14px; font-weight:500;">← Back to ${backToPhasePath ? 'phase' : activeCourse ? escapeHtml(activeCourse.title) : 'Skill hub'}</a>
+              <a href="${escapeHtml(backPath)}" data-link style="font-size:14px; font-weight:500;">← Back to ${backToLessonPath ? 'lesson' : backToPhasePath ? 'phase' : activeCourse ? escapeHtml(activeCourse.title) : 'Skill hub'}</a>
             </div>
           `
       }
 
       <div class="lab-split">
         <div style="display:flex; flex-direction:column; gap:20px;">
-          <section class="card">
+          <section class="card" style="position:sticky; top:68px; z-index:12;">
             <div class="meta-line" style="margin-bottom:6px;">
               <span>${escapeHtml(typeMeta?.label || 'Assessment')}</span>
-              <span class="meta-sep" aria-hidden="true">·</span>
-              <span class="mono-num">Pass: ${quiz.passPercent}%</span>
+              ${hasPassThreshold ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">Pass: ${quiz.passPercent}%</span>` : ''}
               <span class="meta-sep" aria-hidden="true">·</span>
               <span class="mono-num">${displayQuestions.length} questions</span>
-              ${quiz.timeLimitMinutes ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num" id="quiz-timer-badge" style="${isSessionExpired ? 'color:var(--color-red);' : ''}">${isSessionExpired ? 'Session expired' : `Timer: ${initialTimerMins}:${initialTimerSecs}`}</span>` : ''}
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <span class="mono-num" id="quiz-timer-badge" style="font-weight:700; ${isSessionExpired ? 'color:var(--color-red);' : remainingSeconds <= 60 ? 'color:var(--color-red);' : 'color:var(--color-navy);'}">
+                ${latestResult ? 'Submitted' : isSessionExpired ? 'Time expired' : `Time remaining: ${formatTimerSeconds(remainingSeconds)}`}
+              </span>
               ${attemptsLeft !== null ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${attemptsLeft} attempts remaining</span>` : ''}
             </div>
             <h1 class="page-title">${escapeHtml(quiz.title)}</h1>
-            <p class="page-subtitle" style="margin-bottom:16px;">${escapeHtml(quiz.description)}</p>
+            <p class="page-subtitle" style="margin-bottom:14px;">${escapeHtml(quiz.description)}</p>
 
             ${renderProgressRail({
               id: 'quiz-completion-rail',
@@ -323,17 +425,55 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
               max: Math.max(1, displayQuestions.length),
               detail: `${initialAnswered}/${displayQuestions.length}`,
             })}
+
+            ${
+              displayQuestions.length > 0
+                ? `<div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:12px;" aria-label="Question navigator">
+                    ${displayQuestions
+                      .map((q, i) => {
+                        const res = latestResult?.results?.find((r) => r.questionId === q.id);
+                        const answered = res
+                          ? !res.isUnanswered
+                          : isAnswerProvided(q.questionType || 'multiple_choice', draftAnswers[q.id]);
+                        let bg = 'var(--color-surface)';
+                        let border = 'var(--color-border)';
+                        let color = 'var(--color-text-secondary)';
+                        if (res) {
+                          if (res.isUnanswered) {
+                            bg = 'var(--color-amber-bg)';
+                            border = 'var(--color-amber-border)';
+                          } else if (res.isCorrect) {
+                            bg = 'var(--color-green-bg)';
+                            border = 'var(--color-green)';
+                          } else if (!res.pendingReview) {
+                            bg = 'var(--color-red-bg)';
+                            border = 'var(--color-red)';
+                          }
+                        } else if (answered) {
+                          bg = 'var(--color-blue-soft)';
+                          border = 'var(--color-blue)';
+                          color = 'var(--color-navy)';
+                        }
+                        return `<a href="#q-card-${i + 1}" data-q-nav="${escapeHtml(q.id)}" class="mono-num" style="display:inline-flex; align-items:center; justify-content:center; width:28px; height:26px; font-size:11.5px; font-weight:600; border-radius:4px; text-decoration:none; background:${bg}; border:1px solid ${border}; color:${color};">${i + 1}</a>`;
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
           </section>
 
           ${
-            isSessionExpired
+            isSessionExpired && !latestResult
               ? `
             <section class="card" style="background:var(--color-amber-bg); border-color:var(--color-amber-border); display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
               <div>
                 <strong style="color:var(--color-navy); display:block;">Previous timed session expired</strong>
-                <span style="font-size:13.5px; color:var(--color-text-secondary);">Start a fresh server-timed session to submit this assessment.</span>
+                <span style="font-size:13.5px; color:var(--color-text-secondary);">Submit your saved draft answers now or start a fresh timed session.</span>
               </div>
-              <button type="button" class="btn btn-primary btn-sm" id="restart-quiz-session-btn">Start New Timed Session</button>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" id="submit-expired-draft-btn">Submit Saved Answers</button>
+                <button type="button" class="btn btn-primary btn-sm" id="restart-quiz-session-btn">Start New Timed Session</button>
+              </div>
             </section>
           `
               : ''
@@ -345,28 +485,52 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
             <section class="card-workspace pop-in" id="quiz-result-banner" aria-live="polite">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
                 <div>
-                  <div style="font-size:13px; color:var(--color-text-secondary);">Attempt #${latestResult.attemptNumber || 1} result</div>
+                  <div style="font-size:13px; color:var(--color-text-secondary);">
+                    Attempt #${latestResult.attemptNumber || 1} result ·
+                    ${latestResult.submissionMode === 'auto_timeout' ? 'Submitted automatically when timer expired' : 'Submitted manually'}
+                    ${latestResult.submittedAt ? ` · ${formatDateTime(latestResult.submittedAt)}` : ''}
+                  </div>
                   <div class="mono-num" style="font-size:1.5rem; font-weight:700; color:var(--color-navy);">
                     ${latestResult.score}/${latestResult.total} marks (${latestResult.percentage}%)
                   </div>
                 </div>
-                ${renderStatusBadge(
-                  latestResult.reviewStatus === 'pending_review'
-                    ? 'pending_review'
-                    : latestResult.passed
-                      ? 'passed'
-                      : 'failed'
-                )}
-              </div>
-              <p style="font-size:14px; color:var(--color-text-secondary);">
                 ${
                   latestResult.reviewStatus === 'pending_review'
-                    ? 'Auto-graded items are scored above. Your written/practical answers are now queued for administrator review before final pass status is awarded.'
-                    : latestResult.passed
-                      ? 'Passed! Your course and skill progression have been updated automatically.'
-                      : `Score ${quiz.passPercent}% or higher to pass. Review the explanations below and try again.`
+                    ? renderStatusBadge('pending_review')
+                    : hasPassThreshold && latestResult.passed !== null
+                      ? renderStatusBadge(latestResult.passed ? 'passed' : 'failed')
+                      : renderStatusBadge('completed')
+                }
+              </div>
+
+              <div class="meta-line" style="margin-bottom:10px; font-size:13.5px;">
+                <span class="mono-num"><strong>${latestResult.correctCount ?? 0}</strong> correct</span>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <span class="mono-num"><strong>${latestResult.incorrectCount ?? 0}</strong> incorrect</span>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <span class="mono-num"><strong>${latestResult.unansweredCount ?? 0}</strong> unanswered</span>
+              </div>
+
+              <p style="font-size:14px; color:var(--color-text-secondary); margin-bottom:14px;">
+                ${
+                  latestResult.reviewStatus === 'pending_review'
+                    ? 'Auto-graded items are scored above. Your written/practical answers are queued for administrator review.'
+                    : hasPassThreshold
+                      ? latestResult.passed
+                        ? 'Passed! Your course and skill progression have been updated.'
+                        : `Score ${quiz.passPercent}% or higher to pass. Review the explanations below before starting a new attempt.`
+                      : 'Assessment recorded. Review your question-by-question breakdown and explanations below.'
                 }
               </p>
+
+              <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                ${
+                  !isLocked
+                    ? `<button type="button" class="btn btn-primary btn-sm" id="start-new-attempt-btn">Start New Randomized Attempt</button>`
+                    : ''
+                }
+                <a href="${escapeHtml(backPath)}" data-link class="btn btn-secondary btn-sm">Return to ${backToLessonPath ? 'lesson' : 'course'}</a>
+              </div>
             </section>
           `
               : ''
@@ -376,25 +540,28 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
             ${displayQuestions
               .map((q, idx) => {
                 const res = latestResult?.results?.find((r) => r.questionId === q.id);
-                return renderQuestionInput(q, idx, res, quiz.id);
+                const optOrder = q.optionOrder || optionOrdersMap[q.id] || null;
+                return renderQuestionInput(q, idx, res, quiz.id, draftAnswers[q.id], optOrder);
               })
               .join('')}
 
             <div class="field-error" id="quiz-error" role="alert"></div>
 
-            <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
-              <button type="submit" class="btn btn-primary" id="quiz-submit-btn" ${isLocked || isSessionExpired ? 'disabled' : ''}>
-                ${
-                  isLocked
-                    ? `Attempt limit reached (${quiz.maxAttempts})`
-                    : isSessionExpired
-                      ? 'Timed session expired — start new session above'
-                      : latestResult
-                        ? 'Retake & submit assessment'
-                        : 'Submit assessment'
-                }
-              </button>
-            </div>
+            ${
+              !latestResult
+                ? `<div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
+                    <button type="submit" class="btn btn-primary" id="quiz-submit-btn" ${isLocked || isSessionExpired ? 'disabled' : ''}>
+                      ${
+                        isLocked
+                          ? `Attempt limit reached (${quiz.maxAttempts})`
+                          : isSessionExpired
+                            ? 'Timed session expired — submit saved answers or restart above'
+                            : 'Submit assessment'
+                      }
+                    </button>
+                  </div>`
+                : ''
+            }
           </form>
         </div>
 
@@ -410,15 +577,21 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
                 <div class="divider-row" style="flex-direction:column; align-items:stretch; gap:4px;">
                   <div style="display:flex; justify-content:space-between; align-items:center;">
                     <div class="mono-num" style="font-weight:600;">${a.score}/${a.total} (${a.percentage}%)</div>
-                    ${renderStatusBadge(
+                    ${
                       a.reviewStatus === 'pending_review'
-                        ? 'pending_review'
-                        : a.passed
-                          ? 'passed'
-                          : 'failed'
-                    )}
+                        ? renderStatusBadge('pending_review')
+                        : a.passed === true
+                          ? renderStatusBadge('passed')
+                          : a.passed === false
+                            ? renderStatusBadge('failed')
+                            : renderStatusBadge('completed')
+                    }
                   </div>
-                  <div style="font-size:12px; color:var(--color-text-muted);">${formatDateTime(a.createdAt)}</div>
+                  <div style="font-size:12px; color:var(--color-text-muted);">
+                    ${formatDateTime(a.submittedAt || a.createdAt)}
+                    ${a.submissionMode === 'auto_timeout' ? ' · Auto-submitted (timeout)' : ''}
+                    ${a.unansweredCount ? ` · ${a.unansweredCount} unanswered` : ''}
+                  </div>
                   ${a.manualFeedback ? `<div style="font-size:12.5px; color:var(--color-navy); margin-top:2px;">Feedback: ${escapeHtml(a.manualFeedback)}</div>` : ''}
                 </div>
               `
@@ -440,70 +613,24 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
       const rail = /** @type {HTMLElement | null} */ (root.querySelector('#quiz-completion-rail'));
       const timerEl = /** @type {HTMLElement | null} */ (root.querySelector('#quiz-timer-badge'));
 
+      let submitInFlight = false;
+      /** @type {number | undefined} */
+      let timerId;
+      /** @type {number | undefined} */
+      let draftSaveTimer;
+
       root.querySelector('#restart-quiz-session-btn')?.addEventListener('click', () => {
         restartRequestedByQuiz[quiz.id] = true;
+        delete lastResultByQuiz[quiz.id];
         rerender({ silent: true });
       });
 
-      // Server/session-synchronized countdown timer for timed assessments
-      /** @type {number | undefined} */
-      let timerId;
-      if (quiz.timeLimitMinutes && timerEl && !isLocked && !isSessionExpired) {
-        let secondsLeft = remainingSeconds;
-        timerId = window.setInterval(() => {
-          if (!document.body.contains(timerEl)) {
-            if (timerId !== undefined) window.clearInterval(timerId);
-            return;
-          }
-          secondsLeft = Math.max(0, secondsLeft - 1);
-          const m = Math.floor(secondsLeft / 60);
-          const s = String(secondsLeft % 60).padStart(2, '0');
-          timerEl.textContent = `Timer: ${m}:${s}`;
-          if (secondsLeft <= 60) timerEl.style.color = 'var(--color-red)';
-          if (secondsLeft === 0) {
-            if (timerId !== undefined) window.clearInterval(timerId);
-            showToast('Assessment time limit reached.', 'info');
-          }
-        }, 1000);
-      }
-
-      // Ordering button interactions (local DOM update so prior answers & timer stay intact)
-      /** @param {Element} container */
-      const attachOrderControls = (container) => {
-        container.querySelectorAll('[data-move-order]').forEach((node) => {
-          const moveBtn = /** @type {HTMLButtonElement} */ (node);
-          moveBtn.addEventListener('click', () => {
-            const qId = moveBtn.dataset.moveOrder;
-            const pos = Number(moveBtn.dataset.pos);
-            const dir = Number(moveBtn.dataset.dir);
-            const key = `${quiz.id}:${qId}`;
-            const arr = activeOrderByQuizQuestion[key];
-            if (!arr) return;
-            const target = pos + dir;
-            if (target < 0 || target >= arr.length) return;
-            [arr[pos], arr[target]] = [arr[target], arr[pos]];
-            const q = displayQuestions.find((x) => x.id === qId);
-            const listEl = root.querySelector(`[data-order-list="${qId}"]`);
-            if (listEl && q) {
-              listEl.innerHTML = arr
-                .map(
-                  (optIdx, i) => `
-                <div class="order-item-row" data-order-idx="${optIdx}">
-                  <span style="font-size:14px;"><strong class="mono-num">${i + 1}.</strong> ${escapeHtml(q.options?.[optIdx] || '')}</span>
-                  <div style="display:flex; gap:4px;">
-                    <button type="button" class="btn btn-secondary btn-sm" data-move-order="${escapeHtml(q.id)}" data-pos="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''}>Up</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-move-order="${escapeHtml(q.id)}" data-pos="${i}" data-dir="1" ${i === arr.length - 1 ? 'disabled' : ''}>Down</button>
-                  </div>
-                </div>
-              `
-                )
-                .join('');
-              attachOrderControls(listEl);
-            }
-          });
-        });
-      };
-      attachOrderControls(root);
+      root.querySelector('#start-new-attempt-btn')?.addEventListener('click', () => {
+        newAttemptRequestedByQuiz[quiz.id] = true;
+        delete lastResultByQuiz[quiz.id];
+        activeOrderByQuizQuestion = {};
+        rerender({ silent: true });
+      });
 
       const collectAnswers = () => {
         /** @type {Record<string, unknown>} */
@@ -556,8 +683,139 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
         return { answersMap, answered, missingPrompts };
       };
 
+      const persistDraft = () => {
+        if (!quizSession?.sessionId || latestResult || isSessionExpired) return;
+        const { answersMap } = collectAnswers();
+        if (draftSaveTimer !== undefined) window.clearTimeout(draftSaveTimer);
+        draftSaveTimer = window.setTimeout(() => {
+          saveQuizDraftAnswers(quizSession.sessionId || '', answersMap).catch(() => {});
+        }, 200);
+      };
+
+      /** @param {'manual' | 'auto_timeout'} mode */
+      const performSubmission = async (mode) => {
+        if (submitInFlight || isLocked || latestResult) return;
+        if (mode === 'manual' && isSessionExpired) return;
+        if (errEl) errEl.textContent = '';
+
+        const { answersMap, missingPrompts } = collectAnswers();
+        if (mode === 'manual' && missingPrompts.length > 0) {
+          if (errEl) {
+            errEl.textContent = `Please complete question(s) ${missingPrompts.slice(0, 8).join(', ')}${missingPrompts.length > 8 ? '…' : ''} before submitting.`;
+          }
+          return;
+        }
+
+        submitInFlight = true;
+        if (timerId !== undefined) window.clearInterval(timerId);
+        if (draftSaveTimer !== undefined) window.clearTimeout(draftSaveTimer);
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = mode === 'auto_timeout' ? 'Time expired — Submitting…' : 'Grading…';
+        }
+
+        try {
+          const attemptKey = buildIdempotencyKey(
+            'quiz-attempt',
+            userId,
+            quiz.id,
+            quizSession?.sessionId || attempts.length + 1,
+            mode
+          );
+          const graded = await submitQuiz(userId, quiz.id, answersMap, attemptKey, undefined, {
+            sessionId: quizSession?.sessionId || null,
+            submissionMode: mode,
+          });
+          lastResultByQuiz[quiz.id] = {
+            result: graded,
+            questions: displayQuestions,
+            optionOrders: optionOrdersMap,
+          };
+          showToast(
+            mode === 'auto_timeout'
+              ? `Time expired — assessment submitted automatically (${graded.percentage}%).`
+              : graded.reviewStatus === 'pending_review'
+                ? 'Submitted! Written answers queued for administrator grading.'
+                : hasPassThreshold && graded.passed
+                  ? `Passed with ${graded.percentage}%!`
+                  : `Assessment submitted (${graded.percentage}%).`,
+            graded.passed ? 'success' : 'info'
+          );
+          await rerender({ silent: true });
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch (err) {
+          submitInFlight = false;
+          if (errEl) errEl.textContent = err instanceof Error ? err.message : 'Unable to submit assessment.';
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Submit assessment';
+          }
+        }
+      };
+
+      root.querySelector('#submit-expired-draft-btn')?.addEventListener('click', () => {
+        performSubmission('auto_timeout');
+      });
+
+      // Server-synchronized 20s/question countdown timer with auto-submit at 0
+      if (!latestResult && timerEl && !isLocked && !isSessionExpired && quizSession) {
+        let secondsLeft = remainingSeconds;
+        timerId = window.setInterval(() => {
+          if (!document.body.contains(timerEl)) {
+            if (timerId !== undefined) window.clearInterval(timerId);
+            return;
+          }
+          secondsLeft = Math.max(0, secondsLeft - 1);
+          timerEl.textContent = `Time remaining: ${formatTimerSeconds(secondsLeft)}`;
+          if (secondsLeft <= 60) timerEl.style.color = 'var(--color-red)';
+          if (secondsLeft === 0) {
+            if (timerId !== undefined) window.clearInterval(timerId);
+            performSubmission('auto_timeout');
+          }
+        }, 1000);
+      }
+
+      // Ordering button interactions
+      /** @param {Element} container */
+      const attachOrderControls = (container) => {
+        container.querySelectorAll('[data-move-order]').forEach((node) => {
+          const moveBtn = /** @type {HTMLButtonElement} */ (node);
+          moveBtn.addEventListener('click', () => {
+            const qId = moveBtn.dataset.moveOrder;
+            const pos = Number(moveBtn.dataset.pos);
+            const dir = Number(moveBtn.dataset.dir);
+            const key = `${quiz.id}:${qId}`;
+            const arr = activeOrderByQuizQuestion[key];
+            if (!arr) return;
+            const target = pos + dir;
+            if (target < 0 || target >= arr.length) return;
+            [arr[pos], arr[target]] = [arr[target], arr[pos]];
+            const q = displayQuestions.find((x) => x.id === qId);
+            const listEl = root.querySelector(`[data-order-list="${qId}"]`);
+            if (listEl && q) {
+              listEl.innerHTML = arr
+                .map(
+                  (optIdx, i) => `
+                <div class="order-item-row" data-order-idx="${optIdx}">
+                  <span style="font-size:14px;"><strong class="mono-num">${i + 1}.</strong> ${escapeHtml(q.options?.[optIdx] || '')}</span>
+                  <div style="display:flex; gap:4px;">
+                    <button type="button" class="btn btn-secondary btn-sm" data-move-order="${escapeHtml(q.id)}" data-pos="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''}>Up</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-move-order="${escapeHtml(q.id)}" data-pos="${i}" data-dir="1" ${i === arr.length - 1 ? 'disabled' : ''}>Down</button>
+                  </div>
+                </div>
+              `
+                )
+                .join('');
+              attachOrderControls(listEl);
+              persistDraft();
+            }
+          });
+        });
+      };
+      attachOrderControls(root);
+
       const updateSelectionFeedback = () => {
-        if (!form) return;
+        if (!form || latestResult) return;
         displayQuestions.forEach((q) => {
           form.querySelectorAll(`input[name="q_${q.id}"]`).forEach((node) => {
             const input = /** @type {HTMLInputElement} */ (node);
@@ -565,7 +823,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
           });
         });
 
-        const { answered } = collectAnswers();
+        const { answersMap, answered } = collectAnswers();
         if (rail) {
           const total = Math.max(1, displayQuestions.length);
           const pct = Math.round((answered / total) * 100);
@@ -574,7 +832,16 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
           if (fillEl) fillEl.style.width = `${pct}%`;
           if (detailEl) detailEl.textContent = `${answered}/${displayQuestions.length}`;
         }
+        displayQuestions.forEach((q) => {
+          const chip = /** @type {HTMLElement | null} */ (root.querySelector(`[data-q-nav="${q.id}"]`));
+          if (!chip) return;
+          const ok = isAnswerProvided(q.questionType || 'multiple_choice', answersMap[q.id]);
+          chip.style.background = ok ? 'var(--color-blue-soft)' : 'var(--color-surface)';
+          chip.style.borderColor = ok ? 'var(--color-blue)' : 'var(--color-border)';
+          chip.style.color = ok ? 'var(--color-navy)' : 'var(--color-text-secondary)';
+        });
         if (errEl) errEl.textContent = '';
+        persistDraft();
       };
 
       form?.addEventListener('change', updateSelectionFeedback);
@@ -582,42 +849,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
 
       form?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (isLocked || isSessionExpired) return;
-        if (errEl) errEl.textContent = '';
-
-        const { answersMap, missingPrompts } = collectAnswers();
-        if (missingPrompts.length > 0) {
-          if (errEl) errEl.textContent = `Please complete question(s) ${missingPrompts.join(', ')} before submitting.`;
-          return;
-        }
-
-        if (timerId !== undefined) window.clearInterval(timerId);
-        if (btn) {
-          btn.disabled = true;
-          btn.textContent = 'Grading…';
-        }
-        try {
-          // Include unique attempt number in idempotency key so intentional retakes always record cleanly
-          const retakeKey = buildIdempotencyKey('quiz-attempt', userId, quiz.id, attempts.length + 1, Date.now());
-          const graded = await submitQuiz(userId, quiz.id, answersMap, retakeKey);
-          lastResultByQuiz[quiz.id] = graded;
-          showToast(
-            graded.reviewStatus === 'pending_review'
-              ? 'Submitted! Written answers queued for administrator grading.'
-              : graded.passed
-                ? `Passed with ${graded.percentage}%!`
-                : `Scored ${graded.percentage}%. Review feedback and retry.`,
-            graded.passed ? 'success' : 'info'
-          );
-          await rerender({ silent: true });
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        } catch (err) {
-          if (errEl) errEl.textContent = err instanceof Error ? err.message : 'Unable to submit assessment.';
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = 'Submit assessment';
-          }
-        }
+        await performSubmission('manual');
       });
     },
   };

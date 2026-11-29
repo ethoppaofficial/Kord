@@ -6,6 +6,13 @@ import { renderAppLayout } from '../components/AppLayout.js';
 import { renderErrorState, renderLoadingState } from '../components/Common.js';
 import { showToast } from '../components/Toast.js';
 import { closeModal } from '../components/Modal.js';
+import {
+  applyThemeToDocument,
+  getTheme,
+  initTheme,
+  syncUserThemePreference,
+  toggleTheme,
+} from '../lib/theme.js';
 
 import { renderLandingPage } from '../pages/public/LandingPage.js';
 import {
@@ -75,7 +82,11 @@ const ROUTES = [
 
 /**
  * @param {HTMLElement} rootEl
- * @param {{ auth?: import('../types/kord.d.ts').AuthService; configError?: string | null }} [options]
+ * @param {{
+ *   auth?: import('../types/kord.d.ts').AuthService;
+ *   configError?: string | null;
+ *   supabaseClient?: import('../types/kord.d.ts').AppSupabaseClient | null;
+ * }} [options]
  */
 export function mountApp(rootEl, options = {}) {
   const auth = options.auth || defaultAuthRepository;
@@ -89,6 +100,10 @@ export function mountApp(rootEl, options = {}) {
     userId: null,
     role: null,
   };
+  /** @type {import('../types/kord.d.ts').KordUser | null} */
+  let currentUser = null;
+
+  initTheme();
 
   /** @param {string | null | undefined} role */
   function getHomePathForRole(role) {
@@ -314,6 +329,13 @@ export function mountApp(rootEl, options = {}) {
       userId: resolvedUserId,
       role: resolvedRole,
     };
+    currentUser = session?.user || null;
+    syncUserThemePreference(currentUser, {
+      persistAccount:
+        currentUser && typeof auth.saveThemePreference === 'function'
+          ? (theme) => auth.saveThemePreference(theme)
+          : null,
+    });
 
     const role = resolvedRole;
 
@@ -418,6 +440,7 @@ export function mountApp(rootEl, options = {}) {
           currentPath: matched.path,
           navigate,
           rerender: (opts = { silent: true }) => renderCurrentRoute(opts),
+          supabaseClient: options.supabaseClient,
         });
       }
 
@@ -475,15 +498,59 @@ export function mountApp(rootEl, options = {}) {
     }
   }
 
+  function closeProfilePopover() {
+    const popover = /** @type {HTMLElement | null} */ (
+      rootEl.querySelector('#profile-preview-popover')
+    );
+    const toggle = /** @type {HTMLButtonElement | null} */ (
+      rootEl.querySelector('[data-profile-toggle]')
+    );
+    if (popover) popover.hidden = true;
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+  }
+
   function bindShellEvents() {
+    applyThemeToDocument(getTheme());
+
     rootEl.querySelector('[data-sign-out]')?.addEventListener('click', () => {
+      closeProfilePopover();
       performSignOut();
     });
+
+    rootEl.querySelectorAll('[data-theme-toggle]').forEach((node) => {
+      node.addEventListener('click', () => {
+        toggleTheme({
+          userId: currentUser?.id || null,
+          persistAccount:
+            currentUser && typeof auth.saveThemePreference === 'function'
+              ? (next) => auth.saveThemePreference(next)
+              : null,
+        });
+      });
+    });
+
+    const profileToggle = /** @type {HTMLButtonElement | null} */ (
+      rootEl.querySelector('[data-profile-toggle]')
+    );
+    const profilePopover = /** @type {HTMLElement | null} */ (
+      rootEl.querySelector('#profile-preview-popover')
+    );
+    if (profileToggle && profilePopover) {
+      profileToggle.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nextOpen = profilePopover.hidden;
+        profilePopover.hidden = !nextOpen;
+        profileToggle.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      });
+    }
   }
 
   /** @param {MouseEvent} e */
   const onDocumentClick = (e) => {
     const target = /** @type {Element | null} */ (e.target);
+    if (target && !target.closest?.('[data-profile-menu]')) {
+      closeProfilePopover();
+    }
     const link = target?.closest?.('a[data-link]');
     if (!link) return;
     if (!rootEl.contains(link) && !link.closest?.('.modal-backdrop')) return;
@@ -495,6 +562,13 @@ export function mountApp(rootEl, options = {}) {
       closeModal();
     }
     navigate(href);
+  };
+
+  /** @param {KeyboardEvent} e */
+  const onDocumentKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      closeProfilePopover();
+    }
   };
 
   const onPopState = () => {
@@ -513,6 +587,7 @@ export function mountApp(rootEl, options = {}) {
   };
 
   document.addEventListener('click', onDocumentClick);
+  document.addEventListener('keydown', onDocumentKeyDown);
   window.addEventListener('popstate', onPopState);
   window.addEventListener('focus', onWindowFocus);
   document.addEventListener('visibilitychange', onVisibilityChange);
@@ -535,6 +610,7 @@ export function mountApp(rootEl, options = {}) {
       destroyed = true;
       unsubscribeAuth();
       document.removeEventListener('click', onDocumentClick);
+      document.removeEventListener('keydown', onDocumentKeyDown);
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);

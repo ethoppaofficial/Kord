@@ -43,6 +43,11 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
         : currentPath === item.path || currentPath.startsWith(`${item.path}/`);
 
   const brandDestination = isAdmin ? '/admin' : isLearner ? '/dashboard' : '/';
+  const displayName = user
+    ? String(user.fullName || user.firstName || '').trim() || 'Account'
+    : '';
+  const displayEmail = user ? String(user.email || '').trim() || 'Email unavailable' : '';
+  const roleLabel = isAdmin ? 'Administrator' : 'Learner';
 
   return `
     <div class="app-shell">
@@ -66,9 +71,55 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
           </nav>
 
           <div class="header-actions">
+            <button
+              type="button"
+              class="theme-toggle-btn"
+              data-theme-toggle
+              aria-label="Toggle color theme"
+              aria-pressed="false"
+              title="Toggle light or dark theme"
+            >
+              <span class="theme-icon-moon" aria-hidden="true">${icon('moon', 16)}</span>
+              <span class="theme-icon-sun" aria-hidden="true">${icon('sun', 16)}</span>
+            </button>
             ${
               user
-                ? `<button type="button" class="btn btn-secondary btn-sm" data-sign-out>Sign out</button>`
+                ? `
+                  <div class="profile-menu-wrap" data-profile-menu>
+                    <button
+                      type="button"
+                      class="profile-trigger-btn"
+                      data-profile-toggle
+                      aria-haspopup="true"
+                      aria-expanded="false"
+                      aria-controls="profile-preview-popover"
+                      aria-label="Account profile preview"
+                    >
+                      ${icon('user', 16)}
+                      <span class="sr-only">Profile</span>
+                    </button>
+                    <div
+                      id="profile-preview-popover"
+                      class="profile-popover"
+                      role="region"
+                      aria-label="Profile preview"
+                      hidden
+                    >
+                      <div class="profile-popover-header">
+                        <span class="profile-popover-avatar" aria-hidden="true">${icon('user', 17)}</span>
+                        <div style="min-width:0; flex:1;">
+                          <div class="profile-popover-name" data-profile-name>${escapeHtml(displayName)}</div>
+                          <div class="profile-popover-email" data-profile-email>${escapeHtml(displayEmail)}</div>
+                        </div>
+                      </div>
+                      <div class="profile-popover-meta">
+                        <span>Role</span>
+                        <span style="font-weight:600; color:var(--color-navy);">${escapeHtml(roleLabel)}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-sm" data-sign-out>Sign out</button>
+                `
                 : `<a href="/signup" data-link class="btn btn-primary btn-sm">Get started</a>`
             }
           </div>

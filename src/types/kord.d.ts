@@ -13,6 +13,8 @@ export type CourseCompletionState =
 export type SubmissionStatus = 'pending' | 'approved' | 'needs_revision';
 export type AssessmentReviewStatus = 'auto_graded' | 'pending_review' | 'reviewed';
 
+export type ThemeMode = 'light' | 'dark';
+
 export interface KordUser {
   id: string;
   email: string;
@@ -21,7 +23,7 @@ export interface KordUser {
   fullName: string;
   role: UserRole;
   accountStatus: AccountStatus;
-  password?: string;
+  themePreference?: ThemeMode | null;
   createdAt?: string;
 }
 
@@ -128,10 +130,11 @@ export interface SupabaseAuthLike {
 export interface SupabaseQueryResultLike<T = Record<string, unknown>> {
   data: T | null;
   error: SupabaseAuthErrorLike | null;
+  count?: number | null;
 }
 
 export interface SupabaseFromBuilderLike {
-  select(columns?: string): SupabaseFromBuilderLike;
+  select(columns?: string, opts?: { count?: string; head?: boolean }): SupabaseFromBuilderLike;
   update(values: Record<string, unknown>): SupabaseFromBuilderLike;
   insert(values: Record<string, unknown> | Record<string, unknown>[]): SupabaseFromBuilderLike;
   upsert(values: Record<string, unknown> | Record<string, unknown>[]): SupabaseFromBuilderLike;
@@ -174,6 +177,7 @@ export interface AuthService {
     role?: string;
   }) => Promise<Omit<KordUser, 'accountStatus'> | null>;
   signOut: () => Promise<void>;
+  saveThemePreference?: (theme: ThemeMode) => Promise<ThemeMode | null>;
   isPasswordRecoveryMode: () => boolean;
   subscribeAuthChanges: (listener: (payload: AuthChangePayload) => void) => () => void;
 }
@@ -573,6 +577,8 @@ export interface QuizQuestion {
   prompt: string;
   contextText?: string;
   options?: string[];
+  optionOrder?: number[];
+  publicationStatus?: PublicationStatus | string;
   requiresManualReview?: boolean;
 }
 
@@ -593,8 +599,11 @@ export interface Quiz {
   quizType?: string;
   title: string;
   description?: string;
-  passPercent?: number;
+  passPercent?: number | null;
   timeLimitMinutes?: number | null;
+  questionCount?: number | null;
+  secondsPerQuestion?: number | null;
+  publicationStatus?: PublicationStatus | string;
   maxAttempts?: number | null;
   shuffleQuestions?: boolean;
   requiresManualReview?: boolean;
@@ -609,6 +618,7 @@ export interface QuizAttemptResultItem {
   submittedAnswer: unknown;
   selectedIndex?: number | null;
   isCorrect: boolean;
+  isUnanswered?: boolean;
   pendingReview: boolean;
   correctIndex: number | null;
   answerConfig: {
@@ -628,7 +638,13 @@ export interface QuizAttempt {
   score: number;
   total: number;
   percentage: number;
-  passed: boolean;
+  passed: boolean | null;
+  correctCount?: number;
+  incorrectCount?: number;
+  unansweredCount?: number;
+  submissionMode?: 'manual' | 'auto_timeout' | string;
+  startedAt?: string | null;
+  submittedAt?: string | null;
   reviewStatus: AssessmentReviewStatus | string;
   hasManualItems?: boolean;
   results?: QuizAttemptResultItem[];
@@ -643,13 +659,21 @@ export interface QuizAttempt {
 }
 
 export interface QuizSession {
-  id: string;
-  userId: string;
+  id?: string;
+  sessionId?: string;
+  userId?: string;
   quizId: string;
+  attemptNumber?: number;
+  questionCount?: number;
+  durationSeconds?: number;
   startedAt: string;
   expiresAt?: string | null;
-  status: string;
+  expired?: boolean;
+  status?: string;
   questionOrder?: string[];
+  optionOrders?: Record<string, number[]>;
+  draftAnswers?: Record<string, unknown>;
+  questions?: QuizQuestion[];
   completedAttemptId?: string | null;
   createdAt?: string;
 }
@@ -754,7 +778,6 @@ export interface Opportunity {
     howToApply?: string;
     tips?: string[];
   };
-  isSample?: boolean;
   applyUrl?: string;
   publicationStatus?: PublicationStatus | string;
   matchPercent?: number;
@@ -865,52 +888,6 @@ export interface AdminAuditLogEntry {
   createdAt: string;
 }
 
-export interface DemoState {
-  seedVersion: number;
-  users: KordUser[];
-  categories: Category[];
-  skills: Skill[];
-  courses: Course[];
-  courseVersions: CourseVersion[];
-  quizzes: Quiz[];
-  privateQuizAnswers: Record<string, QuizAnswerKey>;
-  challenges: Challenge[];
-  opportunities: Opportunity[];
-  userSkills: UserSkill[];
-  courseEnrollments: CourseEnrollment[];
-  lessonProgress: LessonProgressEntry[];
-  activityProgress: ActivityProgressEntry[];
-  quizAttempts: QuizAttempt[];
-  quizSessions: QuizSession[];
-  submissions: Submission[];
-  courseCompletions: Record<string, unknown>[];
-  adminAuditLogs: AdminAuditLogEntry[];
-  contentImports?: ContentImportRecord[];
-  enrollments?: CourseEnrollment[];
-  syntheticHistory?: Record<string, unknown>[];
-  sampleHistoryInjected?: boolean;
-  savedOpportunities?: Array<{ userId: string; opportunityId: string; createdAt?: string }>;
-}
-
-export interface DemoStoreLike {
-  getDemoState: () => DemoState;
-  updateDemoState: (updater: DemoState | ((draft: DemoState) => DemoState)) => DemoState;
-  subscribeDemoState: (
-    fn: (
-      state: DemoState,
-      meta: {
-        fromStorageEvent?: boolean;
-        previousUserId?: string | null;
-        previousRole?: string | null;
-        nextUserId?: string | null;
-        nextRole?: string | null;
-      }
-    ) => void
-  ) => () => void;
-  getDemoCurrentUserId: () => string | null;
-  setDemoCurrentUserId: (userId: string | null) => void;
-}
-
 export interface DashboardWeeklyMinute {
   key: string;
   label: string;
@@ -988,6 +965,7 @@ export interface RouteContext {
   currentPath: string;
   navigate: (path: string) => Promise<void>;
   rerender: (opts?: { silent?: boolean; animateRoute?: boolean }) => Promise<void>;
+  supabaseClient?: AppSupabaseClient | null;
 }
 
 export interface RouteDefinition {

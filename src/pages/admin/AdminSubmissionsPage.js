@@ -40,10 +40,10 @@ const FEEDBACK_SNIPPETS = [
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderAdminSubmissionsPage({ currentPath, session, rerender }) {
+export async function renderAdminSubmissionsPage({ currentPath, session, rerender, supabaseClient }) {
   const [submissions, writtenAttempts] = await Promise.all([
-    adminListSubmissions(),
-    adminListPendingAssessmentAttempts(),
+    adminListSubmissions(supabaseClient),
+    adminListPendingAssessmentAttempts(supabaseClient),
   ]);
 
   const pendingWrittenCount = writtenAttempts.filter((a) => a.reviewStatus === 'pending_review').length;

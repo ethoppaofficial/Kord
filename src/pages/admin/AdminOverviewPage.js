@@ -2,8 +2,7 @@ import { listCategories, listSkills, listAllCourses } from '../../lib/repositori
 import { adminListSubmissions } from '../../lib/repositories/submissionRepository.js';
 import { listOpportunities } from '../../lib/repositories/opportunityRepository.js';
 import { adminListAllQuizzes, adminListPendingAssessmentAttempts } from '../../lib/repositories/quizRepository.js';
-import { getDemoState } from '../../lib/demo/demoStore.js';
-import { isDemoMode, supabase } from '../../lib/supabase.js';
+import { requireSupabaseClient } from '../../lib/supabase.js';
 import { escapeHtml } from '../../lib/formatters.js';
 import { buildUserGreeting } from '../../lib/greeting.js';
 import { renderAdminLayout } from '../../components/AdminLayout.js';
@@ -12,29 +11,24 @@ import { renderAdminLayout } from '../../components/AdminLayout.js';
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderAdminOverviewPage({ session, currentPath }) {
+export async function renderAdminOverviewPage({ session, currentPath, supabaseClient }) {
   const [categories, skills, courses, submissions, opportunities, quizzes, writtenAttempts, greetingInfo] =
     await Promise.all([
-      listCategories(),
-      listSkills({ includeDrafts: true }),
-      listAllCourses({ includeDrafts: true }),
-      adminListSubmissions(),
-      listOpportunities(),
-      adminListAllQuizzes(),
-      adminListPendingAssessmentAttempts(),
+      listCategories(supabaseClient),
+      listSkills({ includeDrafts: true, client: supabaseClient }),
+      listAllCourses({ includeDrafts: true, client: supabaseClient }),
+      adminListSubmissions(supabaseClient),
+      listOpportunities(supabaseClient),
+      adminListAllQuizzes(supabaseClient),
+      adminListPendingAssessmentAttempts(supabaseClient),
       buildUserGreeting(session?.user),
     ]);
 
-  let learnerCount = 0;
-  if (!isDemoMode && supabase) {
-    const { count } = await supabase
-      .from('profiles')
-      .select('id', { count: 'exact', head: true })
-      .eq('role', 'learner');
-    if (typeof count === 'number') learnerCount = count;
-  } else {
-    learnerCount = (getDemoState().users || []).filter((u) => u.role === 'learner').length;
-  }
+  const { count } = await requireSupabaseClient(supabaseClient)
+    .from('profiles')
+    .select('id', { count: 'exact', head: true })
+    .eq('role', 'learner');
+  const learnerCount = typeof count === 'number' ? count : 0;
 
   const pendingChallenges = submissions.filter((s) => s.status === 'pending').length;
   const pendingWritten = writtenAttempts.filter((a) => a.reviewStatus === 'pending_review').length;

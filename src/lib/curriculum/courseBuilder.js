@@ -40,33 +40,33 @@ export function buildCoursePackage(spec, { buildLesson, buildActivity, addAssess
         Array.isArray(les.blocks) && les.blocks.length > 0
           ? les.blocks
           : [
-              { type: 'heading', level: 2, text: les.conceptHeading },
-              { type: 'paragraph', text: les.conceptExplanation },
-              { type: 'definition', term: les.definition.term, text: les.definition.meaning },
-              { type: 'example', title: les.example.title, body: les.example.body },
+              { type: 'heading', level: 2, text: les.conceptHeading || les.title },
+              { type: 'paragraph', text: les.conceptExplanation || '' },
+              { type: 'definition', term: les.definition?.term || les.title, text: les.definition?.meaning || '' },
+              { type: 'example', title: les.example?.title || 'Worked Example', body: les.example?.body || '' },
               {
                 type: 'steps',
                 title: les.stepsTitle || `Step-by-Step Workflow: ${les.title}`,
-                items: les.steps,
+                items: les.steps || [],
               },
               {
                 type: 'case_study',
-                title: les.caseStudy.title,
-                text: les.caseStudy.scenario,
-                takeaway: les.caseStudy.takeaway,
+                title: les.caseStudy?.title || 'Case Study',
+                text: les.caseStudy?.scenario || '',
+                takeaway: les.caseStudy?.takeaway || '',
               },
               {
                 type: 'callout',
-                variant: les.callout.variant || 'tip',
-                title: les.callout.title,
-                text: les.callout.text,
+                variant: les.callout?.variant || 'tip',
+                title: les.callout?.title || 'Key Tip',
+                text: les.callout?.text || '',
               },
               {
                 type: 'knowledge_check',
-                prompt: les.inlineCheck.prompt,
-                options: les.inlineCheck.options,
-                correctIndex: les.inlineCheck.correctIndex ?? 0,
-                explanation: les.inlineCheck.explanation,
+                prompt: les.inlineCheck?.prompt || '',
+                options: les.inlineCheck?.options || [],
+                correctIndex: les.inlineCheck?.correctIndex ?? 0,
+                explanation: les.inlineCheck?.explanation || '',
               },
             ];
 

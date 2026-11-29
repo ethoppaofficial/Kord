@@ -14,7 +14,7 @@ Run migrations strictly in timestamp order inside `supabase/migrations/`:
 6. `20261121000006_assessment_and_submission_functions.sql` — Quiz grading (`submit_quiz`, `admin_grade_attempt`), practical submissions (`submit_challenge_evidence`, `review_submission`), and admin curriculum RPCs (`admin_get_quiz_questions`, `admin_upsert_question`, `admin_reorder_phases`, `admin_reorder_lessons`, `admin_create_course_version`).
 7. `20261121000007_storage_policies.sql` — Private `evidence` bucket (50 MiB limit, allowlisted MIME types) and folder/orphan-only storage policies.
 8. `20261121000008_dashboard_functions.sql` — Initial `get_dashboard()` RPC.
-9. `20261121000009_seed_data.sql` — Idempotent seed categories, skills, 4 flagship courses, assessments, challenges, and sample opportunities.
+9. `20261121000009_seed_data.sql` — Idempotent seed categories, skills, 4 flagship courses, assessments, and challenges.
 10. `20261122000010_backend_hardening.sql` — Forward-only hardening pass:
     - Tightens `anon`/`public` revocations and revokes direct `questions` DML from `authenticated`.
     - Adds `recompute_user_skill_level()` (enforces quizzes and zero-challenge courses never award `demonstrated` or `verified`, and supports downward recalculation on uncompletion, revision requests, grade reductions, or curriculum changes).
@@ -75,7 +75,7 @@ npx supabase db push
 
 ## Security & Progression Review Checklist
 
-- Keep only `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in production builds; never expose `service_role` keys or enable `VITE_ALLOW_DEMO_MODE` in production.
+- Keep only `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in production builds; never expose `service_role` keys.
 - All `SECURITY DEFINER` RPCs pin `set search_path = public` and revoke `public`/`anon` execute grants.
 - PostgREST queries joining `courses` and `skills` qualify exact FK constraint names (`!courses_skill_id_fkey`, `!course_skills_course_id_fkey`, `!course_skills_skill_id_fkey`).
 - Quizzes and theory-only courses max out skill levels at `practising`; `demonstrated` and `verified` strictly require approved practical deliverables.

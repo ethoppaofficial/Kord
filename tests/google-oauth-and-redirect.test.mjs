@@ -2,7 +2,6 @@ import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { installDomHarness, flushMicrotasks } from './helpers/domHarness.mjs';
-import { resetDemoState } from '../src/lib/demo/demoStore.js';
 import {
   normalizeApprovedOrigin,
   resolveAuthRedirectUrl,
@@ -109,7 +108,31 @@ function createMockSupabaseForOAuth({
         return { data: { subscription: { unsubscribe() {} } } };
       },
     },
-    from() {
+    async rpc() {
+      return { data: {}, error: null };
+    },
+    /** @param {string} table */
+    from(table) {
+      /** @type {any} */
+      const emptyChain = {
+        data: [],
+        error: null,
+        select() {
+          return emptyChain;
+        },
+        eq() {
+          return emptyChain;
+        },
+        order() {
+          return Promise.resolve({ data: [], error: null });
+        },
+        then(/** @type {any} */ resolve, /** @type {any} */ reject) {
+          return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+        },
+      };
+      if (table !== 'profiles') {
+        return emptyChain;
+      }
       return {
         select() {
           return {
@@ -154,7 +177,6 @@ beforeEach(() => {
     'kord_ip_tz_v1',
     JSON.stringify({ timezone: 'UTC', cachedAt: Date.now() })
   );
-  resetDemoState();
   setUrl('/');
   harness = installDomHarness();
 });
@@ -269,11 +291,10 @@ test('Password recovery calls resetPasswordForEmail with allowlisted redirectTo 
         },
       },
     })),
-    isDemo: false,
   });
 
   setUrl('/login?redirectTo=https://evil.example.com', 'http://localhost:3000');
-  const knownRes = await auth.recoverPassword('maya.lin@example.com');
+  const knownRes = await auth.recoverPassword('learner@test.local');
   const unknownRes = await auth.recoverPassword('nonexistent@example.com');
 
   assert.equal(resetCalls.length, 2);
@@ -281,10 +302,11 @@ test('Password recovery calls resetPasswordForEmail with allowlisted redirectTo 
   assert.equal(knownRes.note, unknownRes.note);
   assert.match(knownRes.note, /If an account exists for that email/i);
 
-  const demoAuth = createAuthService({ isDemo: true });
-  const demoKnown = await demoAuth.recoverPassword('maya.lin@example.com');
-  const demoUnknown = await demoAuth.recoverPassword('nobody@example.com');
-  assert.equal(demoKnown.note, demoUnknown.note);
+  const unconfiguredAuth = createAuthService({ supabaseClient: null });
+  await assert.rejects(
+    () => unconfiguredAuth.recoverPassword('learner@test.local'),
+    /Supabase configuration is required/i
+  );
 });
 
 test('Continue with Google appears on both Sign In and Create Account pages, guards duplicate clicks, and handles errors', async () => {
@@ -302,7 +324,7 @@ test('Continue with Google appears on both Sign In and Create Account pages, gua
     },
   });
 
-  const auth = createAuthService({ supabaseClient: mock.client, isDemo: false });
+  const auth = createAuthService({ supabaseClient: mock.client });
   assert.ok(harness, 'DOM harness installed');
 
   // 1. Login page Google button
@@ -374,12 +396,15 @@ test('/auth/callback exchanges Google PKCE code, hydrates Google metadata, strip
     }),
     role: 'learner',
   });
-  const auth = createAuthService({ supabaseClient: mock.client, isDemo: false });
+  const auth = createAuthService({ supabaseClient: mock.client });
   assert.ok(harness, 'DOM harness installed');
 
   setUrl('/auth/callback?code=oauth-pkce-code-123&state=opaque-state-xyz');
   const rootEl = harness.createRoot();
-  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), { auth });
+  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), {
+    auth,
+    supabaseClient: mock.client,
+  });
   mountedApps.push(ctrl);
   await ctrl.ready;
 
@@ -400,11 +425,14 @@ test('/auth/callback handles cancelled OAuth, missing params, and suspended Goog
     user_metadata: { first_name: 'Ada', full_name: 'Ada Lovelace' },
   };
   const cancelledMock = createMockSupabaseForOAuth({ initialSessionUser: existingUser });
-  const cancelledAuth = createAuthService({ supabaseClient: cancelledMock.client, isDemo: false });
+  const cancelledAuth = createAuthService({ supabaseClient: cancelledMock.client });
 
   setUrl('/auth/callback?error=access_denied&error_description=User+denied+access');
   const rootCancelled = harness.createRoot();
-  const appCancelled = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootCancelled)), { auth: cancelledAuth });
+  const appCancelled = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootCancelled)), {
+    auth: cancelledAuth,
+    supabaseClient: cancelledMock.client,
+  });
   mountedApps.push(appCancelled);
   await appCancelled.ready;
 
@@ -417,10 +445,13 @@ test('/auth/callback handles cancelled OAuth, missing params, and suspended Goog
 
   // 2. Missing callback without session renders error card with login & signup recovery links
   const missingMock = createMockSupabaseForOAuth();
-  const missingAuth = createAuthService({ supabaseClient: missingMock.client, isDemo: false });
+  const missingAuth = createAuthService({ supabaseClient: missingMock.client });
   setUrl('/auth/callback');
   const rootMissing = harness.createRoot();
-  const appMissing = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootMissing)), { auth: missingAuth });
+  const appMissing = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootMissing)), {
+    auth: missingAuth,
+    supabaseClient: missingMock.client,
+  });
   mountedApps.push(appMissing);
   await appMissing.ready;
 
@@ -445,10 +476,13 @@ test('/auth/callback handles cancelled OAuth, missing params, and suspended Goog
     }),
     accountStatus: 'suspended',
   });
-  const suspendedAuth = createAuthService({ supabaseClient: suspendedMock.client, isDemo: false });
+  const suspendedAuth = createAuthService({ supabaseClient: suspendedMock.client });
   setUrl('/auth/callback?code=suspended-code-1');
   const rootSuspended = harness.createRoot();
-  const appSuspended = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootSuspended)), { auth: suspendedAuth });
+  const appSuspended = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootSuspended)), {
+    auth: suspendedAuth,
+    supabaseClient: suspendedMock.client,
+  });
   mountedApps.push(appSuspended);
   await appSuspended.ready;
 

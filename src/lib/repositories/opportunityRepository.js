@@ -1,6 +1,4 @@
-import { supabase, isDemoMode } from '../supabase.js';
-import { getDemoState, updateDemoState } from '../demo/demoStore.js';
-import { appendDemoAuditLog } from '../demo/demoAudit.js';
+import { requireSupabaseClient, supabase } from '../supabase.js';
 import { PROGRESSION_RANK, PROGRESSION_WEIGHT, PROGRESSION_LABEL } from '../constants.js';
 import { getUserSkills } from './skillsRepository.js';
 import { listSkills } from './contentRepository.js';
@@ -14,34 +12,34 @@ export function getMatchTier(pct) {
   return 'Early match';
 }
 
-/** @returns {Promise<import('../../types/kord.d.ts').Opportunity[]>} */
-export async function listOpportunities() {
-  if (!isDemoMode && supabase) {
-    const { data, error } = await supabase
-      .from('opportunities')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (error) throw error;
-    return (data || []).map((o) => ({
-      id: o.id,
-      title: o.title,
-      organization: o.organization,
-      opportunityType: o.opportunity_type,
-      workMode: o.work_mode,
-      location: o.location,
-      summary: o.summary,
-      aboutRole: o.about_role || o.summary,
-      responsibilities: o.responsibilities || [],
-      requirements: o.requirements || [],
-      requiredSkills: o.required_skills || [],
-      requiredSkillSlugs: o.required_skill_slugs || [],
-      otherInfo: o.other_info || {},
-      orgTips: o.org_tips || {},
-      isSample: o.is_sample,
-      applyUrl: o.apply_url,
-    }));
-  }
-  return getDemoState().opportunities;
+/**
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ * @returns {Promise<import('../../types/kord.d.ts').Opportunity[]>}
+ */
+export async function listOpportunities(clientOverride = supabase) {
+  const client = requireSupabaseClient(clientOverride);
+  const { data, error } = await client
+    .from('opportunities')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return (data || []).map((o) => ({
+    id: o.id,
+    title: o.title,
+    organization: o.organization,
+    opportunityType: o.opportunity_type,
+    workMode: o.work_mode,
+    location: o.location,
+    summary: o.summary,
+    aboutRole: o.about_role || o.summary,
+    responsibilities: o.responsibilities || [],
+    requirements: o.requirements || [],
+    requiredSkills: o.required_skills || [],
+    requiredSkillSlugs: o.required_skill_slugs || [],
+    otherInfo: o.other_info || {},
+    orgTips: o.org_tips || {},
+    applyUrl: o.apply_url || '',
+  }));
 }
 
 /**
@@ -146,77 +144,68 @@ function computeSkillRowScore({ skill, neededLevel, userLevel, bestQuizPct, best
   };
 }
 
-/** @param {string | null | undefined} userId */
-export async function listRankedOpportunities(userId) {
+/**
+ * @param {string | null | undefined} userId
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ */
+export async function listRankedOpportunities(userId, clientOverride = supabase) {
+  const client = requireSupabaseClient(clientOverride);
   const [opportunities, skills, userSkills] = await Promise.all([
-    listOpportunities(),
-    listSkills(),
-    userId ? getUserSkills(userId) : Promise.resolve([]),
+    listOpportunities(client),
+    listSkills({ client }),
+    userId ? getUserSkills(userId, client) : Promise.resolve([]),
   ]);
 
-  /**
-   * @type {{
-   *   quizzes: Array<{ id: string; skillId: string; quizType?: string }>;
-   *   challenges: Array<{ id: string; skillId: string }>;
-   *   quizAttempts: Array<{ userId: string; quizId: string; percentage?: number }>;
-   *   submissions: Array<{ userId: string; challengeId: string; status: string; rubricTotal?: number | null; rubricMax?: number }>;
-   * } | null}
-   */
-  let evidenceState = null;
-  if (!isDemoMode && supabase) {
-    const [
-      { data: quizzesData, error: quizzesErr },
-      { data: challengesData, error: challengesErr },
-      attemptsRes,
-      submissionsRes,
-    ] = await Promise.all([
-      userId
-        ? supabase.from('quizzes').select('id, skill_id, quiz_type')
-        : Promise.resolve({ data: [], error: null }),
-      userId
-        ? supabase.from('challenges').select('id, skill_id')
-        : Promise.resolve({ data: [], error: null }),
-      userId
-        ? supabase.from('quiz_attempts').select('quiz_id, percentage').eq('user_id', userId)
-        : Promise.resolve({ data: [], error: null }),
-      userId
-        ? supabase
-            .from('submissions')
-            .select('challenge_id, status, rubric_total, rubric_max')
-            .eq('user_id', userId)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
-    if (quizzesErr) throw quizzesErr;
-    if (challengesErr) throw challengesErr;
-    if (attemptsRes.error) throw attemptsRes.error;
-    if (submissionsRes.error) throw submissionsRes.error;
+  const [
+    { data: quizzesData, error: quizzesErr },
+    { data: challengesData, error: challengesErr },
+    attemptsRes,
+    submissionsRes,
+  ] = await Promise.all([
+    userId
+      ? client.from('quizzes').select('id, skill_id, quiz_type')
+      : Promise.resolve({ data: [], error: null }),
+    userId
+      ? client.from('challenges').select('id, skill_id')
+      : Promise.resolve({ data: [], error: null }),
+    userId
+      ? client.from('quiz_attempts').select('quiz_id, percentage').eq('user_id', userId)
+      : Promise.resolve({ data: [], error: null }),
+    userId
+      ? client
+          .from('submissions')
+          .select('challenge_id, status, rubric_total, rubric_max')
+          .eq('user_id', userId)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  if (quizzesErr) throw quizzesErr;
+  if (challengesErr) throw challengesErr;
+  if (attemptsRes.error) throw attemptsRes.error;
+  if (submissionsRes.error) throw submissionsRes.error;
 
-    evidenceState = {
-      quizzes: (quizzesData || []).map((q) => ({
-        id: q.id,
-        skillId: q.skill_id,
-        quizType: q.quiz_type,
-      })),
-      challenges: (challengesData || []).map((c) => ({
-        id: c.id,
-        skillId: c.skill_id,
-      })),
-      quizAttempts: (attemptsRes.data || []).map((a) => ({
-        userId: userId || '',
-        quizId: a.quiz_id,
-        percentage: a.percentage,
-      })),
-      submissions: (submissionsRes.data || []).map((s) => ({
-        userId: userId || '',
-        challengeId: s.challenge_id,
-        status: s.status,
-        rubricTotal: s.rubric_total,
-        rubricMax: s.rubric_max,
-      })),
-    };
-  } else {
-    evidenceState = getDemoState();
-  }
+  const evidenceState = {
+    quizzes: (quizzesData || []).map((q) => ({
+      id: q.id,
+      skillId: q.skill_id,
+      quizType: q.quiz_type,
+    })),
+    challenges: (challengesData || []).map((c) => ({
+      id: c.id,
+      skillId: c.skill_id,
+    })),
+    quizAttempts: (attemptsRes.data || []).map((a) => ({
+      userId: userId || '',
+      quizId: a.quiz_id,
+      percentage: a.percentage,
+    })),
+    submissions: (submissionsRes.data || []).map((s) => ({
+      userId: userId || '',
+      challengeId: s.challenge_id,
+      status: s.status,
+      rubricTotal: s.rubric_total,
+      rubricMax: s.rubric_max,
+    })),
+  };
 
   const skillBySlug = new Map(skills.map((s) => [s.slug, s]));
   const userSkillBySkillId = new Map(userSkills.map((us) => [us.skillId, us]));
@@ -327,9 +316,10 @@ export async function listRankedOpportunities(userId) {
 /**
  * @param {string} oppId
  * @param {string | null | undefined} userId
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
  */
-export async function getOpportunityByIdForUser(oppId, userId) {
-  const ranked = await listRankedOpportunities(userId);
+export async function getOpportunityByIdForUser(oppId, userId, clientOverride = supabase) {
+  const ranked = await listRankedOpportunities(userId, clientOverride);
   return ranked.find((o) => o.id === oppId) || null;
 }
 
@@ -342,132 +332,51 @@ export async function getOpportunityByIdForUser(oppId, userId) {
  *   location: string;
  *   summary: string;
  * }} payload
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
  */
-export async function adminUpsertOpportunity(payload) {
+export async function adminUpsertOpportunity(payload, clientOverride = supabase) {
+  const client = requireSupabaseClient(clientOverride);
   const key = buildIdempotencyKey('admin-opp', payload.id || payload.title, payload.organization);
   return runIdempotent(key, async () => {
     const reqSlugs = payload.requiredSkillSlugs || [];
     const reqSkills = reqSlugs.map((slug) => ({ slug, neededLevel: 'practising' }));
 
-    if (!isDemoMode && supabase) {
-      const { data, error } = await supabase
-        .from('opportunities')
-        .upsert({
-          id: payload.id || undefined,
-          title: payload.title,
-          organization: payload.organization,
-          opportunity_type: payload.opportunityType,
-          work_mode: payload.workMode,
-          location: payload.location,
-          summary: payload.summary,
-          about_role: payload.aboutRole || payload.summary,
-          responsibilities: payload.responsibilities || [],
-          requirements: payload.requirements || [],
-          required_skills: reqSkills,
-          required_skill_slugs: reqSlugs,
-          other_info: payload.otherInfo || {},
-          org_tips: payload.orgTips || {},
-          is_sample: payload.isSample !== false,
-          apply_url: payload.applyUrl || '',
-        })
-        .select()
-        .single();
-      if (error) throw error;
-      return data;
-    }
-
-    return updateDemoState((draft) => {
-      const existing = payload.id
-        ? draft.opportunities.find((o) => o.id === payload.id)
-        : draft.opportunities.find(
-            (o) =>
-              o.title.toLowerCase() === payload.title.trim().toLowerCase() &&
-              o.organization.toLowerCase() === payload.organization.trim().toLowerCase()
-          );
-
-      const enriched = {
-        title: payload.title.trim(),
-        organization: payload.organization.trim(),
-        opportunityType: payload.opportunityType,
-        workMode: payload.workMode,
-        location: payload.location.trim(),
-        summary: payload.summary.trim(),
-        aboutRole: payload.aboutRole?.trim() || payload.summary.trim(),
-        responsibilities: payload.responsibilities?.length
-          ? payload.responsibilities
-          : ['Deliver structured updates and collaborate across core project milestones.'],
-        requirements: payload.requirements?.length
-          ? payload.requirements
-          : ['Demonstrated readiness across the mapped Kord skill roadmaps.'],
-        requiredSkills: reqSkills,
-        requiredSkillSlugs: reqSlugs,
-        otherInfo: payload.otherInfo || {
-          compensation: 'Competitive / To be confirmed',
-          duration: 'Fixed term or ongoing',
-          schedule: payload.workMode,
-          deadline: 'Open for applications',
-        },
-        orgTips: payload.orgTips || {
-          aboutOrg: `${payload.organization.trim()} values practical skill evidence alongside your CV.`,
-          howToApply: 'Review the required skills above and submit your portfolio or evidence links on the original listing.',
-          tips: ['Highlight your highest-scoring Kord skills in your application summary.'],
-        },
-        isSample: payload.isSample !== false,
-        applyUrl: payload.applyUrl || 'https://example.org/apply',
-      };
-
-      if (existing) {
-        const prev = { title: existing.title, organization: existing.organization };
-        Object.assign(existing, enriched);
-        appendDemoAuditLog(draft, {
-          action: 'opportunity_updated',
-          targetTable: 'opportunities',
-          targetId: existing.id,
-          beforeData: prev,
-          afterData: { title: existing.title, organization: existing.organization },
-        });
-        return draft;
-      }
-
-      const newOpp = {
-        id: `opp-${Date.now()}`,
-        ...enriched,
-      };
-      draft.opportunities.unshift(newOpp);
-      appendDemoAuditLog(draft, {
-        action: 'opportunity_created',
-        targetTable: 'opportunities',
-        targetId: newOpp.id,
-        beforeData: null,
-        afterData: { title: newOpp.title, organization: newOpp.organization },
-      });
-      return draft;
-    });
+    const { data, error } = await client
+      .from('opportunities')
+      .upsert({
+        id: payload.id || undefined,
+        title: payload.title,
+        organization: payload.organization,
+        opportunity_type: payload.opportunityType,
+        work_mode: payload.workMode,
+        location: payload.location,
+        summary: payload.summary,
+        about_role: payload.aboutRole || payload.summary,
+        responsibilities: payload.responsibilities || [],
+        requirements: payload.requirements || [],
+        required_skills: reqSkills,
+        required_skill_slugs: reqSlugs,
+        other_info: payload.otherInfo || {},
+        org_tips: payload.orgTips || {},
+        is_sample: false,
+        apply_url: payload.applyUrl ? String(payload.applyUrl).trim() : '',
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
   });
 }
 
-/** @param {string} id */
-export async function adminDeleteOpportunity(id) {
+/**
+ * @param {string} id
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ */
+export async function adminDeleteOpportunity(id, clientOverride = supabase) {
+  const client = requireSupabaseClient(clientOverride);
   const key = buildIdempotencyKey('admin-opp-del', id);
   return runIdempotent(key, async () => {
-    if (!isDemoMode && supabase) {
-      const { error } = await supabase.from('opportunities').delete().eq('id', id);
-      if (error) throw error;
-      return;
-    }
-    updateDemoState((draft) => {
-      const existing = draft.opportunities.find((o) => o.id === id);
-      draft.opportunities = draft.opportunities.filter((o) => o.id !== id);
-      if (existing) {
-        appendDemoAuditLog(draft, {
-          action: 'opportunity_deleted',
-          targetTable: 'opportunities',
-          targetId: id,
-          beforeData: { title: existing.title, organization: existing.organization },
-          afterData: null,
-        });
-      }
-      return draft;
-    });
+    const { error } = await client.from('opportunities').delete().eq('id', id);
+    if (error) throw error;
   });
 }

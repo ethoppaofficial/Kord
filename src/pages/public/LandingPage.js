@@ -1,6 +1,5 @@
 import { escapeHtml } from '../../lib/formatters.js';
 import { icon } from '../../lib/icons.js';
-import { renderProgressRail } from '../../components/Common.js';
 import { renderSkillCoverHtml } from '../../lib/skillCovers.js';
 
 const STAGES = [
@@ -37,7 +36,6 @@ const FEATURED_PREVIEWS = [
     hours: '3.5h',
     title: 'Structured Business Writing',
     summary: 'Write concise BLUF memos, executive summaries, and action-oriented updates decision-makers can scan in 30 seconds.',
-    pct: 100,
   },
   {
     category: 'Data & Digital',
@@ -45,7 +43,6 @@ const FEATURED_PREVIEWS = [
     hours: '4.0h',
     title: 'Digital Analytics & Measurement',
     summary: 'Define outcome-driven KPIs, separate vanity counts from conversions, and author clean measurement plans.',
-    pct: 65,
   },
   {
     category: 'Product & Web',
@@ -53,7 +50,6 @@ const FEATURED_PREVIEWS = [
     hours: '3.5h',
     title: 'Web Accessibility Fundamentals',
     summary: 'Audit semantic HTML, keyboard focus order, and WCAG AA contrast so public digital services work for everyone.',
-    pct: 40,
   },
 ];
 
@@ -107,8 +103,8 @@ export async function renderLandingPage({ session }) {
 
         <aside class="card-navy" style="display:flex; flex-direction:column; gap:14px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <span style="font-size:12px; font-weight:600; color:#93c5fd;">3-Stage Proof Engine</span>
-            <span style="font-size:12px; color:#cbd5e1;">Select a stage</span>
+            <span style="font-size:12px; font-weight:600; color:var(--color-hero-kicker);">3-Stage Proof Engine</span>
+            <span style="font-size:12px; color:var(--color-hero-muted);">Select a stage</span>
           </div>
 
           <div style="display:flex; flex-direction:column; gap:8px;" id="hero-stage-list">
@@ -122,13 +118,13 @@ export async function renderLandingPage({ session }) {
             ).join('')}
           </div>
 
-          <div id="hero-stage-preview" class="pop-in" style="padding:14px; border-radius:var(--radius-md); background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.16);">
+          <div id="hero-stage-preview" class="pop-in" style="padding:14px; border-radius:var(--radius-md); background:var(--color-hero-surface); border:1px solid var(--color-hero-surface-border);">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
-              <span style="font-size:12px; color:#93c5fd; font-weight:600;">Resulting evidence</span>
-              <span style="font-size:12px; color:#86efac; font-weight:600;" id="hero-stage-level">Verified</span>
+              <span style="font-size:12px; color:var(--color-hero-kicker); font-weight:600;">Resulting evidence</span>
+              <span style="font-size:12px; color:var(--color-hero-positive); font-weight:600;" id="hero-stage-level">Verified</span>
             </div>
-            <div style="font-size:14px; font-weight:700; color:#ffffff;" id="hero-stage-title">${escapeHtml(STAGES[2].previewTitle)}</div>
-            <div style="font-size:12px; color:#cbd5e1; margin-top:3px;" id="hero-stage-detail">${escapeHtml(STAGES[2].previewDetail)}</div>
+            <div style="font-size:14px; font-weight:700; color:var(--color-text-inverse);" id="hero-stage-title">${escapeHtml(STAGES[2].previewTitle)}</div>
+            <div style="font-size:12px; color:var(--color-hero-muted); margin-top:3px;" id="hero-stage-detail">${escapeHtml(STAGES[2].previewDetail)}</div>
           </div>
         </aside>
       </section>
@@ -162,12 +158,7 @@ export async function renderLandingPage({ session }) {
                   <p class="line-clamp-2" style="font-size:14px; color:var(--color-text-secondary);">${escapeHtml(item.summary)}</p>
                 </div>
                 <div style="display:flex; flex-direction:column; gap:12px;">
-                  ${renderProgressRail({
-                    label: 'Sample progression',
-                    value: item.pct,
-                    max: 100,
-                    detail: `${item.pct}%`,
-                  })}
+                  <div style="font-size:12px; color:var(--color-text-muted);">Guided lessons · Skill check · Practical rubric</div>
                   <a href="${isSignedIn ? '/explore' : '/login'}" data-link class="btn btn-secondary btn-sm">
                     ${isSignedIn ? 'Open roadmap' : 'Sign in to start'} ${icon('arrowRight', 14)}
                   </a>

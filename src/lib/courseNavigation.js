@@ -33,6 +33,7 @@ import { showToast } from '../components/Toast.js';
  *   userId?: string | null;
  *   requireEnrollment?: boolean;
  *   includeDrafts?: boolean;
+ *   client?: import('../types/kord.d.ts').AppSupabaseClient | null;
  * }} params
  */
 export async function resolveCourseHierarchy({
@@ -42,17 +43,18 @@ export async function resolveCourseHierarchy({
   userId,
   requireEnrollment = true,
   includeDrafts = false,
+  client,
 }) {
-  const course = await getCourseBySlug(courseSlug, { includeDrafts });
+  const course = await getCourseBySlug(courseSlug, { includeDrafts, client });
   if (!course) {
     return { status: /** @type {const} */ ('not_found') };
   }
 
   const [enrollments, lessonProgress, activityProgress, submissions] = await Promise.all([
-    userId ? getCourseEnrollments(userId) : Promise.resolve([]),
-    userId ? getLessonProgress(userId, course.id) : Promise.resolve([]),
-    userId ? getActivityProgress(userId, course.id) : Promise.resolve([]),
-    userId ? getUserSubmissions(userId) : Promise.resolve([]),
+    userId ? getCourseEnrollments(userId, client) : Promise.resolve([]),
+    userId ? getLessonProgress(userId, course.id, client) : Promise.resolve([]),
+    userId ? getActivityProgress(userId, course.id, client) : Promise.resolve([]),
+    userId ? getUserSubmissions(userId, null, client) : Promise.resolve([]),
   ]);
 
   const enrollment = enrollments.find((e) => e.courseId === course.id) || null;
@@ -63,7 +65,7 @@ export async function resolveCourseHierarchy({
   const assessments = course.assessments || [];
   const challenges = course.challenges || [];
   const attemptsNested = userId
-    ? await Promise.all(assessments.map((q) => getQuizAttempts(userId, q.id)))
+    ? await Promise.all(assessments.map((q) => getQuizAttempts(userId, q.id, client)))
     : [];
   const quizAttempts = attemptsNested.flat();
 

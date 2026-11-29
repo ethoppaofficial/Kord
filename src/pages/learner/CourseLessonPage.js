@@ -4,6 +4,7 @@ import {
   renderSimplifiedLessonView,
   bindSimplifiedLessonAssessment,
 } from '../../lib/lessonArticle.js';
+import { computeAssessmentDurationSeconds, formatTimerSeconds } from '../../lib/assessmentEngine.js';
 import { escapeHtml } from '../../lib/formatters.js';
 import {
   renderCourseBreadcrumbs,
@@ -17,7 +18,7 @@ import { showToast } from '../../components/Toast.js';
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderCourseLessonPage({ params, session, navigate, rerender }) {
+export async function renderCourseLessonPage({ params, session, navigate, rerender, supabaseClient }) {
   const userId = session?.user?.id || '';
   const targetUrl = `/courses/${params.slug}/phases/${params.phaseId}/lessons/${params.lessonId}`;
 
@@ -27,6 +28,7 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
     lessonId: params.lessonId,
     userId,
     requireEnrollment: true,
+    client: supabaseClient,
   });
 
   if (ctx.status !== 'ok') {
@@ -60,7 +62,12 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
 
   const lp = progressByLesson.get(lesson.id);
   const wordCount = (lp?.notes || '').trim().split(/\s+/).filter(Boolean).length;
-  const lessonAssessments = assessments.filter((a) => a.lessonId === lesson.id);
+  const lessonAssessments = assessments.filter(
+    (a) =>
+      a.lessonId === lesson.id &&
+      a.publicationStatus !== 'draft' &&
+      a.publicationStatus !== 'archived'
+  );
 
   const phaseUrl = `/courses/${course.slug}/phases/${phase.id}`;
   const courseUrl = `/courses/${course.slug}`;
@@ -87,15 +94,51 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
   const linkedQuizzesHtml =
     lessonAssessments.length > 0
       ? `
-        <div class="lesson-linked-assessments-row">
+        <div class="lesson-linked-assessments-list" style="display:flex; flex-direction:column; gap:12px;">
           ${lessonAssessments
             .map((q) => {
-              const passed = quizAttempts.some(
-                (a) => a.quizId === q.id && a.passed && a.reviewStatus !== 'pending_review'
+              const qCount = Number(q.questionCount || q.questions?.length || 20);
+              const durationSecs = computeAssessmentDurationSeconds(qCount, q.secondsPerQuestion || 20);
+              const attemptsForQuiz = quizAttempts.filter((a) => a.quizId === q.id);
+              const latestAttempt = attemptsForQuiz[0] || null;
+              const passed = attemptsForQuiz.some(
+                (a) => a.passed === true && a.reviewStatus !== 'pending_review'
               );
-              return `<a href="/courses/${escapeHtml(course.slug)}/assessments/${escapeHtml(q.id)}" data-link class="btn ${passed ? 'btn-secondary' : 'btn-primary'} btn-sm">
-                ${passed ? 'Assessment passed' : `Take graded check: ${escapeHtml(q.title)} →`}
-              </a>`;
+              const hasPassThreshold = q.passPercent !== null && q.passPercent !== undefined;
+              const assessmentHref = `/courses/${escapeHtml(course.slug)}/assessments/${escapeHtml(q.id)}`;
+
+              return `
+                <div class="card-workspace" style="padding:16px; display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap;">
+                  <div style="flex:1; min-width:220px;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+                      <strong style="font-size:1rem; color:var(--color-navy);">${escapeHtml(q.title)}</strong>
+                      ${
+                        passed
+                          ? renderStatusBadge('passed')
+                          : latestAttempt
+                            ? renderStatusBadge(
+                                latestAttempt.reviewStatus === 'pending_review'
+                                  ? 'pending_review'
+                                  : latestAttempt.passed === false
+                                    ? 'failed'
+                                    : 'completed'
+                              )
+                            : ''
+                      }
+                    </div>
+                    <div class="meta-line" style="font-size:13px;">
+                      <span class="mono-num">${qCount} questions</span>
+                      <span class="meta-sep" aria-hidden="true">·</span>
+                      <span class="mono-num">${formatTimerSeconds(durationSecs)} timer (20s/question)</span>
+                      ${hasPassThreshold ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">Pass: ${q.passPercent}%</span>` : ''}
+                      ${latestAttempt ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">Latest: ${latestAttempt.percentage}%</span>` : ''}
+                    </div>
+                  </div>
+                  <a href="${assessmentHref}" data-link class="btn ${passed ? 'btn-secondary' : 'btn-primary'} btn-sm">
+                    ${passed ? 'Review / Retake Lesson Assessment →' : latestAttempt ? 'Retake Lesson Assessment →' : 'Begin Lesson Assessment →'}
+                  </a>
+                </div>
+              `;
             })
             .join('')}
         </div>

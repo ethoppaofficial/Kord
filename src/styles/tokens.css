@@ -3,6 +3,7 @@
   --color-bg: #f8fafc;
   --color-surface: #ffffff;
   --color-surface-subtle: #f1f5f9;
+  --color-surface-elevated: #ffffff;
   --color-ink: #0f172a;
   --color-navy: #0f172a;
   --color-navy-900: #172554;
@@ -20,10 +21,12 @@
   --color-blue-soft: #eff6ff;
   --color-blue-tint: #dbeafe;
   --color-blue-border: #bfdbfe;
+  --color-focus-ring: rgba(29, 78, 216, 0.16);
 
   /* Hairline Borders */
   --color-border: #e2e8f0;
   --color-border-strong: #cbd5e1;
+  --color-border-hover: #94a3b8;
 
   /* Semantic Status Colors (Always paired with explicit text labels) */
   --color-green: #15803d;
@@ -35,6 +38,26 @@
   --color-red: #b91c1c;
   --color-red-bg: #fef2f2;
   --color-red-border: #fecaca;
+
+  /* Semantic Media, Code, Hero & Track Tokens */
+  --color-track-bg: #e2e8f0;
+  --color-chart-muted: #e2e8f0;
+  --color-chart-muted-hover: #94a3b8;
+  --color-code-bg: #0f172a;
+  --color-code-text: #f8fafc;
+  --color-code-border: #1e293b;
+  --color-hero-bg: #172554;
+  --color-hero-border: #1e293b;
+  --color-hero-surface: rgba(255, 255, 255, 0.08);
+  --color-hero-surface-border: rgba(255, 255, 255, 0.16);
+  --color-hero-kicker: #93c5fd;
+  --color-hero-muted: #cbd5e1;
+  --color-hero-positive: #86efac;
+  --color-media-bg: #0f172a;
+  --color-backdrop: rgba(15, 23, 42, 0.45);
+  --color-toast-bg: #172554;
+  --color-toast-border: #1e293b;
+  --color-toast-text: #ffffff;
 
   /* Typography */
   --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -66,4 +89,72 @@
   /* Motion */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --duration-fast: 160ms;
+}
+
+:root[data-theme='dark'],
+:root.dark {
+  /* Deep Slate Surfaces matching Kord crisp slate family */
+  --color-bg: #0b1120;
+  --color-surface: #131c31;
+  --color-surface-subtle: #1b2640;
+  --color-surface-elevated: #17223a;
+  --color-ink: #f1f5f9;
+  --color-navy: #f8fafc;
+  --color-navy-900: #1e3a8a;
+  --color-navy-800: #2563eb;
+
+  /* High-Contrast Dark Mode Text */
+  --color-text: #f1f5f9;
+  --color-text-secondary: #cbd5e1;
+  --color-text-muted: #94a3b8;
+  --color-text-inverse: #ffffff;
+
+  /* Accessible Slate-Blue Accents */
+  --color-blue: #3b82f6;
+  --color-blue-hover: #2563eb;
+  --color-blue-soft: rgba(59, 130, 246, 0.16);
+  --color-blue-tint: rgba(59, 130, 246, 0.24);
+  --color-blue-border: rgba(96, 165, 250, 0.38);
+  --color-focus-ring: rgba(96, 165, 250, 0.28);
+
+  /* Crisp Dark Borders */
+  --color-border: #25334d;
+  --color-border-strong: #334566;
+  --color-border-hover: #4c628a;
+
+  /* Semantic Status Colors for Deep Slate */
+  --color-green: #4ade80;
+  --color-green-bg: rgba(34, 197, 94, 0.14);
+  --color-green-border: rgba(74, 222, 128, 0.35);
+  --color-amber: #fbbf24;
+  --color-amber-bg: rgba(245, 158, 11, 0.15);
+  --color-amber-border: rgba(251, 191, 36, 0.35);
+  --color-red: #f87171;
+  --color-red-bg: rgba(239, 68, 68, 0.16);
+  --color-red-border: rgba(248, 113, 113, 0.36);
+
+  /* Semantic Media, Code, Hero & Track Tokens */
+  --color-track-bg: #1e2b45;
+  --color-chart-muted: #243350;
+  --color-chart-muted-hover: #3b4f75;
+  --color-code-bg: #080d1a;
+  --color-code-text: #e2e8f0;
+  --color-code-border: #25334d;
+  --color-hero-bg: #111c34;
+  --color-hero-border: #25334d;
+  --color-hero-surface: rgba(15, 23, 42, 0.55);
+  --color-hero-surface-border: rgba(148, 163, 184, 0.25);
+  --color-hero-kicker: #93c5fd;
+  --color-hero-muted: #cbd5e1;
+  --color-hero-positive: #86efac;
+  --color-media-bg: #080d1a;
+  --color-backdrop: rgba(2, 6, 23, 0.68);
+  --color-toast-bg: #17223a;
+  --color-toast-border: #334566;
+  --color-toast-text: #f8fafc;
+
+  /* Elevation in Dark Mode relies on subtle border contrast + deeper shadow */
+  --shadow-card: 0 1px 3px rgba(2, 6, 23, 0.35);
+  --shadow-card-hover: 0 8px 22px rgba(2, 6, 23, 0.5);
+  --shadow-modal: 0 22px 48px rgba(2, 6, 23, 0.72);
 }

@@ -4,21 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { installDomHarness, flushMicrotasks } from './helpers/domHarness.mjs';
-import {
-  resetDemoState,
-  getDemoState,
-  updateDemoState,
-  subscribeDemoState,
-  getDemoCurrentUserId,
-  setDemoCurrentUserId,
-  syncDemoStateFromStorage,
-} from '../src/lib/demo/demoStore.js';
+import { createCurriculumTestDatabase } from './helpers/mockSupabase.mjs';
+import { resolveSupabaseRuntimeConfig, requireSupabaseClient } from '../src/lib/supabase.js';
 import {
   createAuthService,
-  signIn,
-  signOut,
-  requestPasswordReset,
-  getCurrentSession,
+  signOut as defaultSignOut,
+  requestPasswordReset as defaultRequestPasswordReset,
 } from '../src/lib/repositories/authRepository.js';
 import { enrollInCourse } from '../src/lib/repositories/progressRepository.js';
 import { submitChallengeEvidence } from '../src/lib/repositories/submissionRepository.js';
@@ -27,19 +18,20 @@ import { registerSessionCleanup, runSessionCleanup } from '../src/lib/sessionLif
 import { buildIdempotencyKey, runIdempotent } from '../src/lib/idempotency.js';
 import { mountApp } from '../src/app/app.js';
 
-const ADMIN_EMAIL = 'demo.admin@kord.local';
-const ADMIN_PASS = 'demo-local-preview';
-const LEARNER_EMAIL = 'maya.lin@example.com';
-const LEARNER_PASS = 'password123';
+const ADMIN_EMAIL = 'admin@test.local';
+const ADMIN_PASS = 'admin-secret-99';
+const LEARNER_EMAIL = 'learner@test.local';
+const LEARNER_PASS = 'learner-secret-99';
 
 /** @typedef {import('../src/types/kord.d.ts').AppSupabaseClient} AppSupabaseClient */
 /** @typedef {import('../src/types/kord.d.ts').AuthService} AuthService */
-/** @typedef {import('../src/types/kord.d.ts').SupabaseAuthSessionLike} SupabaseAuthSessionLike */
 
 /** @type {ReturnType<typeof installDomHarness> | null} */
 let harness = null;
 /** @type {Array<ReturnType<typeof mountApp>>} */
 const mountedApps = [];
+/** @type {ReturnType<typeof createCurriculumTestDatabase>} */
+let db;
 
 function createIsolatedSessionStorage() {
   /** @type {Map<string, string>} */
@@ -69,33 +61,14 @@ function createIsolatedSessionStorage() {
   };
 }
 
-/** @param {ReturnType<typeof createIsolatedSessionStorage>} tabStorage */
-function createTabAuthService(tabStorage) {
-  return createAuthService({
-    isDemo: true,
-    demoStore: {
-      getDemoState,
-      updateDemoState,
-      subscribeDemoState,
-      getDemoCurrentUserId() {
-        return tabStorage.getItem('kord_current_user_id') || null;
-      },
-      /** @param {string | null} userId */
-      setDemoCurrentUserId(userId) {
-        if (userId) tabStorage.setItem('kord_current_user_id', String(userId));
-        else tabStorage.removeItem('kord_current_user_id');
-      },
-    },
-  });
-}
-
+/** @param {string} [pathname] */
 function resetLocation(pathname = '/') {
   window.location.pathname = pathname;
   window.location.search = '';
   window.location.hash = '';
 }
 
-/** @param {{ auth?: AuthService }} [options] */
+/** @param {{ auth?: AuthService; supabaseClient?: AppSupabaseClient | null; configError?: string | null }} [options] */
 function mountTestApp(options = {}) {
   assert.ok(harness, 'DOM harness installed');
   const rootEl = harness.createRoot();
@@ -107,14 +80,32 @@ function mountTestApp(options = {}) {
 beforeEach(() => {
   globalThis.localStorage.clear();
   globalThis.sessionStorage.clear();
-  // Pre-seed timezone cache so dashboard/admin greeting renders deterministically offline
   globalThis.sessionStorage.setItem(
     'kord_ip_tz_v1',
     JSON.stringify({ timezone: 'UTC', cachedAt: Date.now() })
   );
-  resetDemoState();
   resetLocation('/');
   harness = installDomHarness();
+
+  db = createCurriculumTestDatabase({ seedCurriculum: true });
+  db.seedUser({
+    id: 'user-admin-1',
+    email: ADMIN_EMAIL,
+    password: ADMIN_PASS,
+    firstName: 'Jordan',
+    lastName: 'Admin',
+    fullName: 'Jordan Admin',
+    role: 'admin',
+  });
+  db.seedUser({
+    id: 'user-learner-1',
+    email: LEARNER_EMAIL,
+    password: LEARNER_PASS,
+    firstName: 'Sam',
+    lastName: 'Learner',
+    fullName: 'Sam Learner',
+    role: 'learner',
+  });
 });
 
 afterEach(() => {
@@ -125,9 +116,40 @@ afterEach(() => {
   harness = null;
 });
 
-test('Scenario 1: Administrator logs in normally and accesses Admin Console only', async () => {
-  resetLocation('/login');
+test('Unconfigured Supabase fails closed in runtime config, repositories, and app mount', async () => {
+  const devMissing = resolveSupabaseRuntimeConfig({ env: { PROD: false } });
+  assert.equal(devMissing.hasSupabaseEnv, false);
+  assert.match(devMissing.supabaseConfigError || '', /Supabase configuration is required/i);
+
+  const prodMissing = resolveSupabaseRuntimeConfig({ env: { PROD: true } });
+  assert.equal(prodMissing.hasSupabaseEnv, false);
+  assert.match(prodMissing.supabaseConfigError || '', /Supabase configuration is required in production/i);
+
+  const configured = resolveSupabaseRuntimeConfig({
+    env: { VITE_SUPABASE_URL: 'https://example.supabase.co', VITE_SUPABASE_ANON_KEY: 'anon-key' },
+  });
+  assert.equal(configured.hasSupabaseEnv, true);
+  assert.equal(configured.supabaseConfigError, null);
+
+  assert.throws(() => requireSupabaseClient(null), /Supabase configuration is required/i);
+  await assert.rejects(() => defaultSignOut(), /Supabase configuration is required/i);
+  await assert.rejects(
+    () => defaultRequestPasswordReset(LEARNER_EMAIL),
+    /Supabase configuration is required/i
+  );
+
+  resetLocation('/');
   const { rootEl, ctrl } = mountTestApp();
+  await ctrl.ready;
+  assert.ok(rootEl.innerHTML.includes('Supabase Configuration Required'));
+});
+
+test('Scenario 1: Administrator logs in normally and accesses Admin Console only', async () => {
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+
+  resetLocation('/login');
+  const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
   await ctrl.ready;
 
   const form = rootEl.querySelector('#login-form');
@@ -143,20 +165,17 @@ test('Scenario 1: Administrator logs in normally and accesses Admin Console only
   assert.ok(rootEl.innerHTML.includes('Administrator console'));
   assert.ok(rootEl.innerHTML.includes('Pending reviews'));
   assert.ok(!rootEl.innerHTML.includes('href="/explore"'), 'Admin nav must not include learner Explore link');
-  assert.equal(getDemoCurrentUserId(), 'user-admin-demo');
-  const rawPersisted = globalThis.localStorage.getItem('kord_app_state_v5');
-  assert.ok(rawPersisted);
-  const persistedShared = JSON.parse(rawPersisted);
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(persistedShared, 'currentUserId'),
-    false,
-    'localStorage shared state must not store currentUserId'
-  );
+  const current = await auth.getCurrentSession();
+  assert.equal(current?.user.id, 'user-admin-1');
+  assert.equal(current?.user.role, 'admin');
 });
 
 test('Scenario 2: Learner logs in normally and accesses Learner Dashboard', async () => {
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+
   resetLocation('/login');
-  const { rootEl, ctrl } = mountTestApp();
+  const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
   await ctrl.ready;
 
   const form = rootEl.querySelector('#login-form');
@@ -172,11 +191,14 @@ test('Scenario 2: Learner logs in normally and accesses Learner Dashboard', asyn
   assert.ok(rootEl.innerHTML.includes('1. Learning'));
   assert.ok(rootEl.innerHTML.includes('href="/explore"'));
   assert.ok(!rootEl.innerHTML.includes('href="/admin"'), 'Learner nav must not include Admin link');
-  assert.equal(getDemoCurrentUserId(), 'user-learner-maya');
+  const current = await auth.getCurrentSession();
+  assert.equal(current?.user.id, 'user-learner-1');
 });
 
 test('Scenario 3: Administrator opening learner-only routes is strictly blocked', async () => {
-  await signIn({ email: ADMIN_EMAIL, password: ADMIN_PASS });
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  await auth.signIn({ email: ADMIN_EMAIL, password: ADMIN_PASS });
 
   for (const learnerPath of [
     '/explore',
@@ -186,7 +208,7 @@ test('Scenario 3: Administrator opening learner-only routes is strictly blocked'
     '/courses/frontend-development-foundations',
   ]) {
     resetLocation(learnerPath);
-    const { rootEl, ctrl } = mountTestApp();
+    const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
     await ctrl.ready;
     assert.ok(
       rootEl.innerHTML.includes('Administrator workspace isolation'),
@@ -199,7 +221,9 @@ test('Scenario 3: Administrator opening learner-only routes is strictly blocked'
 });
 
 test('Scenario 4: Learner opening administrator-only routes is strictly blocked', async () => {
-  await signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  await auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
 
   for (const adminPath of [
     '/admin',
@@ -209,7 +233,7 @@ test('Scenario 4: Learner opening administrator-only routes is strictly blocked'
     '/admin/opportunities',
   ]) {
     resetLocation(adminPath);
-    const { rootEl, ctrl } = mountTestApp();
+    const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
     await ctrl.ready;
     assert.ok(
       rootEl.innerHTML.includes('Administrator access required'),
@@ -223,98 +247,90 @@ test('Scenario 4: Learner opening administrator-only routes is strictly blocked'
 test('Per-Tab Isolation: Admin in Tab 1 and Learner in Tab 2 stay logged in simultaneously, keep accounts on refresh, and Tab 2 sign-out leaves Tab 1 logged in', async () => {
   const tab1Storage = createIsolatedSessionStorage();
   const tab2Storage = createIsolatedSessionStorage();
-  const tab1Auth = createTabAuthService(tab1Storage);
-  const tab2Auth = createTabAuthService(tab2Storage);
+  const tab1Client = db.createClient({ storage: tab1Storage });
+  const tab2Client = db.createClient({ storage: tab2Storage });
+  const tab1Auth = createAuthService({ supabaseClient: tab1Client });
+  const tab2Auth = createAuthService({ supabaseClient: tab2Client });
 
-  // Tab 1 logs in as Admin
   const adminSession = await tab1Auth.signIn({ email: ADMIN_EMAIL, password: ADMIN_PASS });
   assert.ok(adminSession);
   assert.equal(adminSession.user.role, 'admin');
 
-  // Tab 2 logs in as Learner concurrently (same localStorage, distinct sessionStorage)
   const learnerSession = await tab2Auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
   assert.ok(learnerSession);
   assert.equal(learnerSession.user.role, 'learner');
 
-  // Both tabs remain authenticated as their respective accounts
   assert.equal((await tab1Auth.getCurrentSession())?.user?.role, 'admin');
   assert.equal((await tab2Auth.getCurrentSession())?.user?.role, 'learner');
-  assert.equal(tab1Storage.getItem('kord_current_user_id'), adminSession.user.id);
-  assert.equal(tab2Storage.getItem('kord_current_user_id'), learnerSession.user.id);
 
-  // Render Tab 1 as Admin and verify Admin Console renders
   resetLocation('/admin');
-  const tab1Mount = mountTestApp({ auth: tab1Auth });
+  const tab1Mount = mountTestApp({ auth: tab1Auth, supabaseClient: tab1Client });
   await tab1Mount.ctrl.ready;
   assert.ok(tab1Mount.rootEl.innerHTML.includes('Administrator console'));
 
-  // Render Tab 2 as Learner and verify Learner Dashboard renders
   resetLocation('/dashboard');
-  const tab2Mount = mountTestApp({ auth: tab2Auth });
+  const tab2Mount = mountTestApp({ auth: tab2Auth, supabaseClient: tab2Client });
   await tab2Mount.ctrl.ready;
   assert.ok(tab2Mount.rootEl.innerHTML.includes('1. Learning'));
 
-  // Refreshing Tab 1 retains Admin; refreshing Tab 2 retains Learner
   tab1Mount.ctrl.destroy();
   tab2Mount.ctrl.destroy();
+
   resetLocation('/admin');
-  const tab1Refreshed = mountTestApp({ auth: tab1Auth });
+  const tab1Refreshed = mountTestApp({ auth: tab1Auth, supabaseClient: tab1Client });
   await tab1Refreshed.ctrl.ready;
   assert.ok(tab1Refreshed.rootEl.innerHTML.includes('Administrator console'));
 
   resetLocation('/dashboard');
-  const tab2Refreshed = mountTestApp({ auth: tab2Auth });
+  const tab2Refreshed = mountTestApp({ auth: tab2Auth, supabaseClient: tab2Client });
   await tab2Refreshed.ctrl.ready;
   assert.ok(tab2Refreshed.rootEl.innerHTML.includes('1. Learning'));
 
-  // Signing out in Tab 2 clears only Tab 2's session; Tab 1 remains Admin
   await tab2Auth.signOut();
   assert.equal(await tab2Auth.getCurrentSession(), null);
-  assert.equal(tab2Storage.getItem('kord_current_user_id'), null);
   assert.equal((await tab1Auth.getCurrentSession())?.user?.role, 'admin');
-  assert.equal(tab1Storage.getItem('kord_current_user_id'), adminSession.user.id);
 });
 
-test('Shared Demo Data Sync: Learner submission saved in Tab 2 appears in Admin Tab 1 after refresh without breaking Admin session', async () => {
+test('Shared Backend Sync: Learner submission saved in Tab 2 appears in Admin Tab 1 without breaking Admin session', async () => {
   const tab1Storage = createIsolatedSessionStorage();
   const tab2Storage = createIsolatedSessionStorage();
-  const tab1Auth = createTabAuthService(tab1Storage);
-  const tab2Auth = createTabAuthService(tab2Storage);
+  const tab1Client = db.createClient({ storage: tab1Storage });
+  const tab2Client = db.createClient({ storage: tab2Storage });
+  const tab1Auth = createAuthService({ supabaseClient: tab1Client });
+  const tab2Auth = createAuthService({ supabaseClient: tab2Client });
 
   const adminSession = await tab1Auth.signIn({ email: ADMIN_EMAIL, password: ADMIN_PASS });
   const learnerSession = await tab2Auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
   assert.ok(adminSession && learnerSession);
 
-  // Learner enrolls and submits challenge evidence (sync active user for progress/submission guards)
-  setDemoCurrentUserId(learnerSession.user.id);
-  const course = await getCourseBySlug('frontend-development-foundations');
+  const course = await getCourseBySlug('frontend-development-foundations', { client: tab2Client });
   assert.ok(course);
-  await enrollInCourse(learnerSession.user.id, course.id);
-  const challenge = getDemoState().challenges.find((c) => c.courseId === course.id);
+  await enrollInCourse(learnerSession.user.id, course.id, tab2Client);
+  const challenge = db.tables.challenges.find((c) => c.course_id === course.id);
   assert.ok(challenge, 'Frontend course challenge exists');
-  const challengeId = challenge.id;
-  const explanationText = 'Submitted refactored HTML structure with accessible landmarks and responsive grid.';
-  await submitChallengeEvidence({
-    userId: learnerSession.user.id,
-    challengeId,
-    courseId: course.id,
-    explanation: explanationText,
-    evidenceUrl: 'https://example.com/portfolio',
-  });
 
-  // Switch active global test session back to Admin's isolated storage & simulate shared storage refresh in Tab 1
-  setDemoCurrentUserId(adminSession.user.id);
-  syncDemoStateFromStorage({ emit: false, forceEmit: true });
+  const explanationText =
+    'Submitted refactored HTML structure with accessible landmarks and responsive grid.';
+  await submitChallengeEvidence(
+    {
+      userId: learnerSession.user.id,
+      challengeId: challenge.id,
+      courseId: course.id,
+      explanation: explanationText,
+      evidenceUrl: 'https://example.com/portfolio',
+    },
+    tab2Client
+  );
 
   resetLocation('/admin/submissions');
-  const { rootEl, ctrl } = mountTestApp({ auth: tab1Auth });
+  const { rootEl, ctrl } = mountTestApp({ auth: tab1Auth, supabaseClient: tab1Client });
   await ctrl.ready;
 
   assert.equal((await tab1Auth.getCurrentSession())?.user?.role, 'admin');
   assert.ok(rootEl.innerHTML.includes('Administrator console'));
   assert.ok(
     rootEl.innerHTML.includes(explanationText),
-    'Learner submission from shared localStorage should appear in Admin review queue after refresh'
+    'Learner submission should appear in Admin review queue'
   );
 });
 
@@ -325,7 +341,10 @@ test('Supabase Auth Configuration uses sessionStorage with storageKey kord-auth 
   assert.match(supaSrc, /persistSession:\s*true/);
   assert.match(supaSrc, /autoRefreshToken:\s*true/);
 
-  // Verify idempotency & module cleanup helper still works on explicit signOut
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  await auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
+
   let cleaned = false;
   const unreg = registerSessionCleanup(() => {
     cleaned = true;
@@ -333,7 +352,7 @@ test('Supabase Auth Configuration uses sessionStorage with storageKey kord-auth 
   const key = buildIdempotencyKey('k', 'a');
   let count = 0;
   await runIdempotent(key, async () => ++count, { cacheResult: true });
-  await signOut();
+  await auth.signOut();
   assert.equal(cleaned, true);
   await runIdempotent(key, async () => ++count, { cacheResult: true });
   assert.equal(count, 2);
@@ -342,9 +361,12 @@ test('Supabase Auth Configuration uses sessionStorage with storageKey kord-auth 
 });
 
 test('Logging out clears protected DOM and blocks subsequent navigation or popstate back-navigation', async () => {
-  await signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  await auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
+
   resetLocation('/dashboard');
-  const { rootEl, ctrl } = mountTestApp();
+  const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
   await ctrl.ready;
 
   assert.ok(rootEl.innerHTML.includes('1. Learning'));
@@ -355,7 +377,7 @@ test('Logging out clears protected DOM and blocks subsequent navigation or popst
   await flushMicrotasks();
 
   assert.equal(window.location.pathname, '/login');
-  assert.equal(getDemoCurrentUserId(), null);
+  assert.equal(await auth.getCurrentSession(), null);
   assert.ok(rootEl.innerHTML.includes('Sign in to Kord'));
   assert.ok(!rootEl.innerHTML.includes('1. Learning'));
 
@@ -369,70 +391,30 @@ test('Logging out clears protected DOM and blocks subsequent navigation or popst
 });
 
 test('Password reset request and PASSWORD_RECOVERY update flow continue working cleanly', async () => {
-  const res = await requestPasswordReset(LEARNER_EMAIL);
-  assert.equal(res.sent, true);
-
-  /** @type {{ cb: ((event: string, session: SupabaseAuthSessionLike | null) => void) | null }} */
-  const authListener = { cb: null };
-  /** @type {string | null} */
-  let currentPassUpdatedTo = null;
-  const recoveryUser = {
+  const recoveryDb = createCurriculumTestDatabase({ seedCurriculum: false });
+  const { authUser } = recoveryDb.seedUser({
     id: 'supa-learner-2',
     email: 'ada@kord.app',
-    user_metadata: { first_name: 'Ada', full_name: 'Ada Lovelace' },
-  };
-  const mockSupabase = {
-    auth: {
-      async getSession() {
-        return { data: { session: { user: recoveryUser } }, error: null };
-      },
-      /** @param {(event: string, session: SupabaseAuthSessionLike | null) => void} cb */
-      onAuthStateChange(cb) {
-        authListener.cb = cb;
-        return { data: { subscription: { unsubscribe() {} } } };
-      },
-      /** @param {{ password?: string }} attrs */
-      async updateUser({ password }) {
-        currentPassUpdatedTo = password ?? null;
-        return { data: { user: recoveryUser }, error: null };
-      },
-    },
-    from() {
-      return {
-        select() {
-          return {
-            eq() {
-              return {
-                async single() {
-                  return {
-                    data: {
-                      id: 'supa-learner-2',
-                      email: 'ada@kord.app',
-                      first_name: 'Ada',
-                      full_name: 'Ada Lovelace',
-                      role: 'learner',
-                    },
-                    error: null,
-                  };
-                },
-              };
-            },
-          };
-        },
-      };
-    },
-  };
-
-  const supaAuth = createAuthService({
-    supabaseClient: /** @type {AppSupabaseClient} */ (/** @type {unknown} */ (mockSupabase)),
-    isDemo: false,
+    firstName: 'Ada',
+    lastName: 'Lovelace',
+    fullName: 'Ada Lovelace',
+    role: 'learner',
   });
+  const client = recoveryDb.createClient({ initialUserEmail: 'ada@kord.app' });
+  const supaAuth = createAuthService({ supabaseClient: client });
+
+  const res = await supaAuth.requestPasswordReset('ada@kord.app');
+  assert.equal(res.sent, true);
+
   resetLocation('/login');
-  const { rootEl, ctrl } = mountTestApp({ auth: supaAuth });
+  const { rootEl, ctrl } = mountTestApp({ auth: supaAuth, supabaseClient: client });
   await ctrl.ready;
 
-  assert.ok(authListener.cb);
-  authListener.cb('PASSWORD_RECOVERY', { user: recoveryUser });
+  client.__emitAuthEvent('PASSWORD_RECOVERY', {
+    id: authUser.id,
+    email: authUser.email,
+    user_metadata: authUser.user_metadata,
+  });
   await flushMicrotasks();
 
   assert.equal(window.location.pathname, '/reset-password');
@@ -447,7 +429,7 @@ test('Password reset request and PASSWORD_RECOVERY update flow continue working 
   await resetForm.dispatchEvent({ type: 'submit' });
   await flushMicrotasks();
 
-  assert.equal(currentPassUpdatedTo, 'newSecurePass99');
+  assert.equal(recoveryDb.tables.auth_users[0].password, 'newSecurePass99');
   assert.ok(rootEl.querySelector('#reset-password-success'));
   const continueBtn = rootEl.querySelector('#reset-continue-workspace');
   assert.ok(continueBtn);
@@ -456,17 +438,19 @@ test('Password reset request and PASSWORD_RECOVERY update flow continue working 
   assert.equal(window.location.pathname, '/dashboard');
 
   ctrl.destroy();
-  await signOut();
-  assert.equal(await getCurrentSession(), null);
+  await supaAuth.signOut();
+  assert.equal(await supaAuth.getCurrentSession(), null);
 });
 
 test('Dashboard Cleanup: Unenrolled learner sees no Available Flagship Courses card, while enrolled learner sees active courses', async () => {
-  const session = await signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  const session = await auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
   assert.ok(session);
 
   // 1. Unenrolled learner dashboard
   resetLocation('/dashboard');
-  const { rootEl, ctrl } = mountTestApp();
+  const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
   await ctrl.ready;
 
   assert.ok(rootEl.innerHTML.includes('1. Learning'));
@@ -482,12 +466,12 @@ test('Dashboard Cleanup: Unenrolled learner sees no Available Flagship Courses c
   ctrl.destroy();
 
   // 2. Enroll learner in a course and re-render dashboard
-  const course = await getCourseBySlug('frontend-development-foundations');
+  const course = await getCourseBySlug('frontend-development-foundations', { client });
   assert.ok(course);
-  await enrollInCourse(session.user.id, course.id);
+  await enrollInCourse(session.user.id, course.id, client);
 
   resetLocation('/dashboard');
-  const enrolledMount = mountTestApp();
+  const enrolledMount = mountTestApp({ auth, supabaseClient: client });
   await enrolledMount.ctrl.ready;
 
   assert.ok(
@@ -498,9 +482,12 @@ test('Dashboard Cleanup: Unenrolled learner sees no Available Flagship Courses c
 });
 
 test('Auth Pages: Password fields allow users to view and hide passwords across login, signup, and reset forms', async () => {
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+
   // 1. Login page
   resetLocation('/login');
-  const loginMount = mountTestApp();
+  const loginMount = mountTestApp({ auth, supabaseClient: client });
   await loginMount.ctrl.ready;
 
   const loginInput = loginMount.rootEl.querySelector('#login-password');
@@ -522,7 +509,7 @@ test('Auth Pages: Password fields allow users to view and hide passwords across 
 
   // 2. Sign up page (both password and confirm password)
   resetLocation('/signup');
-  const signupMount = mountTestApp();
+  const signupMount = mountTestApp({ auth, supabaseClient: client });
   await signupMount.ctrl.ready;
 
   for (const fieldId of ['signup-password', 'signup-confirm']) {
@@ -538,9 +525,9 @@ test('Auth Pages: Password fields allow users to view and hide passwords across 
   signupMount.ctrl.destroy();
 
   // 3. Reset password page (new password and confirm new password)
-  await signIn({ email: ADMIN_EMAIL, password: ADMIN_PASS });
+  await auth.signIn({ email: ADMIN_EMAIL, password: ADMIN_PASS });
   resetLocation('/reset-password');
-  const resetMount = mountTestApp();
+  const resetMount = mountTestApp({ auth, supabaseClient: client });
   await resetMount.ctrl.ready;
 
   for (const fieldId of ['new-password', 'confirm-new-password']) {
@@ -555,4 +542,3 @@ test('Auth Pages: Password fields allow users to view and hide passwords across 
   }
   resetMount.ctrl.destroy();
 });
-

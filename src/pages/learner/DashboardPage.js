@@ -9,13 +9,13 @@ import { showToast } from '../../components/Toast.js';
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderDashboardPage({ session }) {
+export async function renderDashboardPage({ session, supabaseClient }) {
   if (!session?.user) {
     return { html: '', bind() {} };
   }
   const user = session.user;
   const [data, greetingInfo] = await Promise.all([
-    getDashboardData(user.id),
+    getDashboardData(user.id, { supabaseClient }),
     buildUserGreeting(user),
   ]);
   const savedIds = getSavedOpportunityIds(user.id);
@@ -214,7 +214,14 @@ export async function renderDashboardPage({ session }) {
             <a href="/opportunities" data-link style="font-size:14px; font-weight:600;">See all →</a>
           </div>
           <div style="display:flex; flex-direction:column; gap:16px;">
-            ${data.recommendations.map((opp) => renderOpportunityCard(opp, { isSaved: savedIds.has(opp.id) })).join('')}
+            ${
+              data.recommendations.length > 0
+                ? data.recommendations.map((opp) => renderOpportunityCard(opp, { isSaved: savedIds.has(opp.id) })).join('')
+                : renderEmptyState({
+                    title: 'No opportunity recommendations yet',
+                    message: 'Published opportunities matched to your skill profile will appear here.',
+                  })
+            }
           </div>
         </section>
 

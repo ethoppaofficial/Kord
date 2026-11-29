@@ -364,66 +364,6 @@ function loadLessonIntoBuilder(lesson) {
 }
 
 /**
- * Renders one question card in the dedicated assessment editor.
- *
- * @param {{ id: string; prompt: string; options: string[]; correctIndex: number; explanation: string }} q
- * @param {number} qIdx
- * @param {number} total
- */
-function renderAssessmentQuestionEditor(q, qIdx, total) {
-  const options = Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['', ''];
-  return `
-    <div class="admin-question-card" data-question-card="${qIdx}">
-      <div class="admin-question-card-head">
-        <strong style="font-size:13px; color:var(--color-navy);">Question ${qIdx + 1}</strong>
-        <div style="display:flex; gap:4px; align-items:center;">
-          <button type="button" class="btn btn-secondary btn-sm" data-move-q="${qIdx}" data-dir="-1" ${qIdx === 0 ? 'disabled' : ''}>Up</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-move-q="${qIdx}" data-dir="1" ${qIdx === total - 1 ? 'disabled' : ''}>Down</button>
-          <button type="button" class="btn btn-danger btn-sm" data-del-q="${qIdx}">Remove</button>
-        </div>
-      </div>
-
-      <div class="field" style="margin-bottom:8px;">
-        <label class="field-label" for="q-prompt-${qIdx}">Question prompt</label>
-        <input class="input" id="q-prompt-${qIdx}" data-q-field="prompt" data-q-idx="${qIdx}" value="${escapeHtml(q.prompt || '')}" placeholder="Write a meaningful conceptual or applied question…" />
-      </div>
-
-      <div class="field" style="margin-bottom:8px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
-          <span class="field-label" style="margin:0;">Answer options (select the correct answer)</span>
-          ${options.length < 5 ? `<button type="button" class="btn btn-ghost btn-sm" data-add-q-opt="${qIdx}">+ Add option</button>` : ''}
-        </div>
-        <div class="admin-question-options">
-          ${options
-            .map(
-              (opt, oIdx) => `
-            <div class="admin-question-opt-row">
-              <label class="admin-question-radio" title="Mark option ${oIdx + 1} as correct">
-                <input type="radio" name="q_correct_${qIdx}" value="${oIdx}" data-q-correct="${qIdx}" ${Number(q.correctIndex) === oIdx ? 'checked' : ''} />
-                <span>Correct</span>
-              </label>
-              <input class="input" data-q-opt="${qIdx}" data-opt-idx="${oIdx}" value="${escapeHtml(opt || '')}" placeholder="Option ${oIdx + 1}" />
-              ${
-                options.length > 2
-                  ? `<button type="button" class="btn btn-ghost btn-sm" data-del-q-opt="${qIdx}" data-opt-idx="${oIdx}" title="Remove option">×</button>`
-                  : ''
-              }
-            </div>
-          `
-            )
-            .join('')}
-        </div>
-      </div>
-
-      <div class="field">
-        <label class="field-label" for="q-exp-${qIdx}">Post-submission explanation</label>
-        <textarea class="textarea" id="q-exp-${qIdx}" data-q-field="explanation" data-q-idx="${qIdx}" style="min-height:54px;" placeholder="Explain why the correct answer holds and address common misconceptions (revealed only after submission)…">${escapeHtml(q.explanation || '')}</textarea>
-      </div>
-    </div>
-  `;
-}
-
-/**
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
@@ -1135,17 +1075,16 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
               </div>
             </div>
 
-            <!-- 7: Dedicated Assessment Questions Editor -->
+            <!-- 7: Dedicated Lesson Assessment Link -->
             <div style="border-top:1px solid var(--color-border); padding-top:14px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
                 <div>
-                  <strong style="color:var(--color-navy);">7. Assessment questions (${draftQuestions.length})</strong>
-                  <div style="font-size:12px; color:var(--color-text-muted);">Recommended: 3–5 meaningful questions. Explanations display only after learner submission.</div>
+                  <strong style="color:var(--color-navy);">7. Dedicated Lesson Assessment</strong>
+                  <div style="font-size:12.5px; color:var(--color-text-muted); margin-top:2px;">
+                    Lesson assessments (20–40 questions with dedicated assessment page &amp; 20s/question timer) are authored and published in Assessment Studio.
+                  </div>
                 </div>
-                <button type="button" class="btn btn-secondary btn-sm" id="add-question-btn">+ Add question</button>
-              </div>
-              <div style="display:flex; flex-direction:column; gap:12px;">
-                ${draftQuestions.map((q, qIdx) => renderAssessmentQuestionEditor(q, qIdx, draftQuestions.length)).join('')}
+                <a href="/admin/quizzes" data-link class="btn btn-secondary btn-sm">Open Assessments →</a>
               </div>
             </div>
 
@@ -2279,97 +2218,7 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
         syncRichTextFromDom();
       });
 
-      // Dedicated Assessment Questions editor wiring
-      root.querySelector('#add-question-btn')?.addEventListener('click', () => {
-        draftQuestions.push({
-          id: `kc-${Date.now().toString(36)}-${draftQuestions.length + 1}`,
-          prompt: '',
-          options: ['', '', ''],
-          correctIndex: 0,
-          explanation: '',
-        });
-        rerender({ silent: true });
-      });
-
-      root.querySelectorAll('[data-del-q]').forEach((node) => {
-        const btn = /** @type {HTMLElement} */ (node);
-        btn.addEventListener('click', () => {
-          draftQuestions.splice(Number(btn.dataset.delQ), 1);
-          rerender({ silent: true });
-        });
-      });
-
-      root.querySelectorAll('[data-move-q]').forEach((node) => {
-        const btn = /** @type {HTMLElement} */ (node);
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.dataset.moveQ);
-          const target = idx + Number(btn.dataset.dir);
-          if (target < 0 || target >= draftQuestions.length) return;
-          [draftQuestions[idx], draftQuestions[target]] = [draftQuestions[target], draftQuestions[idx]];
-          rerender({ silent: true });
-        });
-      });
-
-      root.querySelectorAll('[data-q-field]').forEach((node) => {
-        const el = /** @type {HTMLInputElement | HTMLTextAreaElement} */ (node);
-        el.addEventListener('input', () => {
-          const idx = Number(el.dataset.qIdx);
-          const f = el.dataset.qField;
-          const q = draftQuestions[idx];
-          if (!q || !f) return;
-          if (f === 'prompt') q.prompt = el.value;
-          if (f === 'explanation') q.explanation = el.value;
-        });
-      });
-
-      root.querySelectorAll('[data-q-opt]').forEach((node) => {
-        const el = /** @type {HTMLInputElement} */ (node);
-        el.addEventListener('input', () => {
-          const qIdx = Number(el.dataset.qOpt);
-          const optIdx = Number(el.dataset.optIdx);
-          const q = draftQuestions[qIdx];
-          if (q && Array.isArray(q.options)) {
-            q.options[optIdx] = el.value;
-          }
-        });
-      });
-
-      root.querySelectorAll('[data-q-correct]').forEach((node) => {
-        const el = /** @type {HTMLInputElement} */ (node);
-        el.addEventListener('change', () => {
-          const qIdx = Number(el.dataset.qCorrect);
-          const q = draftQuestions[qIdx];
-          if (q) {
-            q.correctIndex = Number(el.value || 0);
-          }
-        });
-      });
-
-      root.querySelectorAll('[data-add-q-opt]').forEach((node) => {
-        const btn = /** @type {HTMLElement} */ (node);
-        btn.addEventListener('click', () => {
-          const q = draftQuestions[Number(btn.dataset.addQOpt)];
-          if (q && q.options.length < 5) {
-            q.options.push('');
-            rerender({ silent: true });
-          }
-        });
-      });
-
-      root.querySelectorAll('[data-del-q-opt]').forEach((node) => {
-        const btn = /** @type {HTMLElement} */ (node);
-        btn.addEventListener('click', () => {
-          const q = draftQuestions[Number(btn.dataset.delQOpt)];
-          const oIdx = Number(btn.dataset.optIdx);
-          if (q && q.options.length > 2) {
-            q.options.splice(oIdx, 1);
-            if (q.correctIndex >= q.options.length) {
-              q.correctIndex = Math.max(0, q.options.length - 1);
-            }
-            rerender({ silent: true });
-          }
-        });
-      });
+      // Optional media/resource controls follow
 
       root.querySelector('#add-video-btn')?.addEventListener('click', () => {
         const url = /** @type {HTMLInputElement | null} */ (root.querySelector('#vid-url'))?.value.trim() || '';

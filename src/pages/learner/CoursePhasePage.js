@@ -2,6 +2,7 @@ import { resolveCourseHierarchy, renderHierarchyGuard } from '../../lib/courseNa
 import { togglePhaseActivityComplete } from '../../lib/repositories/progressRepository.js';
 import { escapeHtml } from '../../lib/formatters.js';
 import { icon } from '../../lib/icons.js';
+import { computeAssessmentDurationSeconds, formatTimerSeconds } from '../../lib/assessmentEngine.js';
 import { renderCourseBreadcrumbs, renderCourseOutlineDrawer, bindCourseOutlineDrawer } from '../../components/CourseOutlineDrawer.js';
 import { renderProgressRail, renderStatusBadge } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
@@ -48,7 +49,10 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
   const pp = phaseProgressById[phase.id];
   const lessons = phase.lessons || [];
   const activities = phase.activities || [];
-  const phaseAssessments = assessments.filter((a) => a.phaseId === phase.id);
+  const visibleAssessments = assessments.filter(
+    (a) => a.publicationStatus !== 'draft' && a.publicationStatus !== 'archived'
+  );
+  const phaseAssessments = visibleAssessments.filter((a) => a.phaseId === phase.id && !a.lessonId);
   const phaseChallenges = challenges.filter((c) => c.phaseId === phase.id);
 
   const breadcrumbItems = [
@@ -128,6 +132,12 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
                     const lessonUrl = `/courses/${course.slug}/phases/${phase.id}/lessons/${les.id}`;
                     const hasVideos = (les.videos || []).length > 0;
 
+                    const lessonQuiz = visibleAssessments.find((a) => a.lessonId === les.id);
+                    const lessonQuizPassed = lessonQuiz
+                      ? quizAttempts.some((a) => a.quizId === lessonQuiz.id && a.passed === true && a.reviewStatus !== 'pending_review')
+                      : false;
+                    const lessonQCount = lessonQuiz ? Number(lessonQuiz.questionCount || lessonQuiz.questions?.length || 20) : 0;
+
                     return `
                       <div class="divider-row" style="align-items:center; flex-wrap:wrap; gap:12px;">
                         <div style="min-width:0; flex:1;">
@@ -137,6 +147,7 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
                             <span class="mono-num">${les.estMinutes} min</span>
                             <span class="meta-sep" aria-hidden="true">·</span>
                             <span>${les.isRequired === false ? 'Optional' : 'Required'}</span>
+                            ${lessonQuiz ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${lessonQCount}q assessment (${formatTimerSeconds(computeAssessmentDurationSeconds(lessonQCount, lessonQuiz.secondsPerQuestion || 20))})</span>` : ''}
                             ${hasVideos ? `<span class="meta-sep" aria-hidden="true">·</span><span>Video included</span>` : ''}
                           </div>
                           <a href="${escapeHtml(lessonUrl)}" data-link style="font-size:1rem; font-weight:700; color:var(--color-navy); text-decoration:none;">
@@ -145,8 +156,15 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
                           ${les.introduction ? `<p class="line-clamp-2" style="font-size:13px; color:var(--color-text-secondary); margin-top:4px;">${escapeHtml(les.introduction)}</p>` : ''}
                         </div>
 
-                        <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+                        <div style="display:flex; align-items:center; gap:8px; flex-shrink:0; flex-wrap:wrap;">
                           ${renderStatusBadge(isDone ? 'completed' : 'not_started')}
+                          ${
+                            lessonQuiz
+                              ? `<a href="/courses/${escapeHtml(course.slug)}/assessments/${escapeHtml(lessonQuiz.id)}" data-link class="btn btn-secondary btn-sm">
+                                  ${lessonQuizPassed ? 'Assessment passed' : 'Assessment →'}
+                                </a>`
+                              : ''
+                          }
                           <a href="${escapeHtml(lessonUrl)}" data-link class="btn ${isDone ? 'btn-secondary' : 'btn-primary'} btn-sm">
                             ${isDone ? 'Review lesson' : 'Open lesson'} ${icon('arrowRight', 14)}
                           </a>

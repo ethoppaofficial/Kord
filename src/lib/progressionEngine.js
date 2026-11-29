@@ -78,11 +78,22 @@ export function computePhaseProgress({
 
   const visibleLessonIds = new Set(orderedLessons.map((l) => l.id));
   const phaseAssessments = assessments.filter(
-    (q) => q.phaseId === phase?.id && (!q.lessonId || visibleLessonIds.has(q.lessonId))
+    (q) =>
+      q.publicationStatus !== 'draft' &&
+      q.publicationStatus !== 'archived' &&
+      q.phaseId === phase?.id &&
+      (!q.lessonId || visibleLessonIds.has(q.lessonId))
   );
-  const passedAssessmentsCount = phaseAssessments.filter((q) =>
-    quizAttempts.some((a) => a.quizId === q.id && a.passed && a.reviewStatus !== 'pending_review')
-  ).length;
+  const passedAssessmentsCount = phaseAssessments.filter((q) => {
+    const hasPassThreshold =
+      q.passPercent !== null && q.passPercent !== undefined && q.passPercent !== '';
+    return quizAttempts.some(
+      (a) =>
+        a.quizId === q.id &&
+        a.reviewStatus !== 'pending_review' &&
+        (hasPassThreshold ? Boolean(a.passed) : a.passed === true || a.passed === null)
+    );
+  }).length;
 
   const phaseChallenges = challenges.filter((c) => c.phaseId === phase?.id && c.isRequired !== false);
   const approvedChallengesCount = phaseChallenges.filter((c) =>
@@ -167,6 +178,8 @@ export function computeCourseProgress({
 
   const courseAssessments = assessments.filter(
     (q) =>
+      q.publicationStatus !== 'draft' &&
+      q.publicationStatus !== 'archived' &&
       q.courseId === course.id &&
       (!q.phaseId || publishedPhaseIds.has(q.phaseId)) &&
       (!q.lessonId || publishedLessonIds.has(q.lessonId))
@@ -219,9 +232,16 @@ export function computeCourseProgress({
     }, 0);
   const remainingMinutes = Math.max(0, totalLessonMinutes - completedLessonMinutes);
 
-  const passedAssessmentsCount = courseAssessments.filter((q) =>
-    quizAttempts.some((a) => a.quizId === q.id && a.passed && a.reviewStatus !== 'pending_review')
-  ).length;
+  const passedAssessmentsCount = courseAssessments.filter((q) => {
+    const hasPassThreshold =
+      q.passPercent !== null && q.passPercent !== undefined && q.passPercent !== '';
+    return quizAttempts.some(
+      (a) =>
+        a.quizId === q.id &&
+        a.reviewStatus !== 'pending_review' &&
+        (hasPassThreshold ? Boolean(a.passed) : a.passed === true || a.passed === null)
+    );
+  }).length;
 
   const submittedChallengesCount = requiredCourseChallenges.filter((c) =>
     submissions.some((s) => s.challengeId === c.id)

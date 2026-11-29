@@ -21,6 +21,7 @@ import { MARKETING_COURSE_BUILDERS } from './catalog/marketingCourses.js';
 import { CREATIVE_COURSE_BUILDERS } from './catalog/creativeCourses.js';
 import { TECH_COURSE_BUILDERS } from './catalog/techCourses.js';
 import { CAREER_COURSE_BUILDERS } from './catalog/careerCourses.js';
+import { enrichCurriculumAssessments } from './assessmentBankBuilder.js';
 
 /** @type {import('../../types/kord.d.ts').CourseBuilderHelpers['buildLesson']} */
 function buildLesson({
@@ -36,7 +37,7 @@ function buildLesson({
   takeaways = [],
   furtherReading = [],
   isRequired = true,
-  completionCriteria = 'Read the instructional guide, verify any inline knowledge checks, and mark this lesson complete.',
+  completionCriteria = 'Read the instructional guide and complete the dedicated Lesson Assessment before marking this lesson complete.',
   publicationStatus = 'published',
 }) {
   return {
@@ -107,8 +108,11 @@ export function createFlagshipCurriculumSeed() {
     description,
     passPercent = 70,
     timeLimitMinutes = null,
+    questionCount = null,
+    secondsPerQuestion = 20,
+    publicationStatus = 'published',
     maxAttempts = null,
-    shuffleQuestions = false,
+    shuffleQuestions = true,
     requiresManualReview = false,
     questions = [],
   }) => {
@@ -130,6 +134,7 @@ export function createFlagshipCurriculumSeed() {
         prompt: q.prompt,
         contextText: q.contextText || '',
         options: q.options || [],
+        publicationStatus: q.publicationStatus || 'published',
       };
     });
 
@@ -143,7 +148,10 @@ export function createFlagshipCurriculumSeed() {
       title,
       description,
       passPercent,
+      questionCount: questionCount ?? cleanQuestions.length,
+      secondsPerQuestion,
       timeLimitMinutes,
+      publicationStatus,
       maxAttempts,
       shuffleQuestions,
       requiresManualReview,
@@ -170,6 +178,8 @@ export function createFlagshipCurriculumSeed() {
     if (course) courses.push(course);
     if (challenge) challenges.push(challenge);
   });
+
+  enrichCurriculumAssessments({ courses, quizzes, privateQuizAnswers, challenges });
 
   const courseVersions = courses.map((c) => ({
     id: `cv-${c.id}-v${c.version || 1}`,

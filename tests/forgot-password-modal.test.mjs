@@ -2,7 +2,6 @@ import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { installDomHarness, flushMicrotasks } from './helpers/domHarness.mjs';
-import { resetDemoState } from '../src/lib/demo/demoStore.js';
 import { createAuthService } from '../src/lib/repositories/authRepository.js';
 import { validateForgotPasswordForm } from '../src/lib/validators.js';
 import { openForgotPasswordModal } from '../src/components/ForgotPasswordModal.js';
@@ -25,7 +24,6 @@ beforeEach(() => {
     'kord_ip_tz_v1',
     JSON.stringify({ timezone: 'UTC', cachedAt: Date.now() })
   );
-  resetDemoState();
   window.location.pathname = '/';
   window.location.search = '';
   window.location.hash = '';
@@ -75,7 +73,6 @@ test('createAuthService().recoverPassword interfaces with Supabase recoverPasswo
   };
   const recoverAuth = createAuthService({
     supabaseClient: /** @type {AppSupabaseClient} */ (/** @type {unknown} */ (recoverClient)),
-    isDemo: false,
   });
   const res1 = await recoverAuth.recoverPassword('  Ada@Example.COM ');
   assert.equal(res1.sent, true);
@@ -103,7 +100,6 @@ test('createAuthService().recoverPassword interfaces with Supabase recoverPasswo
   };
   const resetAuth = createAuthService({
     supabaseClient: /** @type {AppSupabaseClient} */ (/** @type {unknown} */ (resetClient)),
-    isDemo: false,
   });
   const res2 = await resetAuth.recoverPassword('learner@kord.app');
   assert.equal(res2.sent, true);
@@ -120,9 +116,14 @@ test('createAuthService().recoverPassword interfaces with Supabase recoverPasswo
         },
       },
     })),
-    isDemo: false,
   });
   await assert.rejects(() => errorAuth.recoverPassword('learner@kord.app'), /Rate limit exceeded/);
+
+  const unconfiguredAuth = createAuthService({ supabaseClient: null });
+  await assert.rejects(
+    () => unconfiguredAuth.recoverPassword('learner@kord.app'),
+    /Supabase configuration is required/i
+  );
 });
 
 test('ForgotPasswordModal validates input, handles errors, and renders success feedback', async () => {
@@ -149,13 +150,12 @@ test('ForgotPasswordModal validates input, handles errors, and renders success f
         },
       },
     })),
-    isDemo: false,
   });
 
   /** @type {{ current: { email?: string } | null }} */
   const successPayload = { current: null };
   openForgotPasswordModal({
-    initialEmail: 'maya@example.com',
+    initialEmail: 'learner@example.com',
     auth: mockSupabaseAuth,
     onSuccess: (payload) => {
       successPayload.current = payload;
@@ -174,7 +174,7 @@ test('ForgotPasswordModal validates input, handles errors, and renders success f
   const emailErr = qs('[data-error-for="email"]');
   const formErr = qs('#forgot-modal-form-error');
   assert.ok(form && emailInput && emailErr && formErr);
-  assert.equal(emailInput.value, 'maya@example.com');
+  assert.equal(emailInput.value, 'learner@example.com');
 
   // Invalid email blocks submission without calling Supabase
   emailInput.value = 'bad-email';
@@ -189,7 +189,7 @@ test('ForgotPasswordModal validates input, handles errors, and renders success f
   assert.equal(emailInput.getAttribute('aria-invalid'), 'false');
 
   // Valid email surfaces Supabase error and allows retry
-  emailInput.value = 'maya@example.com';
+  emailInput.value = 'learner@example.com';
   await form.dispatchEvent({ type: 'submit' });
   await flushMicrotasks();
   assert.equal(calls.length, 1);
@@ -205,8 +205,8 @@ test('ForgotPasswordModal validates input, handles errors, and renders success f
   const successBox = qs('#forgot-modal-success');
   assert.ok(successBox, 'Success feedback panel is rendered');
   assert.ok(successBox.textContent.includes('Reset instructions sent'));
-  assert.ok(successBox.textContent.includes('maya@example.com'));
-  assert.equal(successPayload.current?.email, 'maya@example.com');
+  assert.ok(successBox.textContent.includes('learner@example.com'));
+  assert.equal(successPayload.current?.email, 'learner@example.com');
 
   // "Try a different email" returns to the form cleanly
   const tryAnotherBtn = qs('#forgot-modal-try-another');

@@ -1,7 +1,5 @@
-import { supabase, isDemoMode } from '../lib/supabase.js';
-import { getDemoState } from '../lib/demo/demoStore.js';
+import { requireSupabaseClient, supabase } from '../lib/supabase.js';
 import { listRankedOpportunities } from '../lib/repositories/opportunityRepository.js';
-import { computeCourseProgress } from '../lib/progressionEngine.js';
 
 /** @param {Date} date */
 function startOfIsoWeek(date) {
@@ -122,131 +120,15 @@ export function normalizeDashboardPayload(data = {}, recommendations = []) {
 
 /**
  * @param {string} userId
+ * @param {{ supabaseClient?: import('../types/kord.d.ts').AppSupabaseClient | null }} [opts]
  * @returns {Promise<import('../types/kord.d.ts').DashboardData>}
  */
-export async function getDashboardData(userId) {
-  if (!isDemoMode && supabase) {
-    const { data, error } = await supabase.rpc('get_dashboard');
-    if (error) throw error;
-    const recommendations = await listRankedOpportunities(userId);
-    return normalizeDashboardPayload(data || {}, recommendations.slice(0, 3));
-  }
-
-  const state = getDemoState();
-  const enrollments = (state.courseEnrollments || []).filter((e) => e.userId === userId);
-  const activeCourses = enrollments.filter((e) => e.status === 'active').length;
-  const pausedCourses = enrollments.filter((e) => e.status === 'paused').length;
-  const completedCourses = enrollments.filter((e) => e.status === 'completed').length;
-
-  /** @type {Map<string, import('../types/kord.d.ts').Lesson>} */
-  const lessonById = new Map();
-  (state.courses || []).forEach((c) =>
-    (c.phases || []).forEach((p) =>
-      (p.lessons || []).forEach((l) => lessonById.set(l.id, l))
-    )
-  );
-
-  const userLessonProgress = (state.lessonProgress || []).filter((lp) => lp.userId === userId);
-  const completedProgress = userLessonProgress.filter((lp) => lp.completed);
-  const userActivityProgress = (state.activityProgress || []).filter((ap) => ap.userId === userId);
-  const completedActivitiesCount = userActivityProgress.filter((ap) => ap.completed).length;
-
-  const completedEntries = completedProgress.map((lp) => {
-    const lesson = lp.lessonId ? lessonById.get(lp.lessonId) : undefined;
-    return {
-      completedAt: lp.completedAt || lp.updatedAt,
-      minutes: Number(lp.minutesSpent || lesson?.estMinutes || 20),
-    };
-  });
-
-  const minutesLearned = completedEntries.reduce((sum, item) => sum + item.minutes, 0);
-  const { weeklyMinutes, hourlyDistribution } = buildTimeSeries(completedEntries);
-
-  const attempts = (state.quizAttempts || []).filter((qa) => qa.userId === userId);
-  const passedQuizzes = new Set(attempts.filter((a) => a.passed).map((a) => a.quizId)).size;
-  const averageQuizScore =
-    attempts.length > 0
-      ? Math.round(attempts.reduce((sum, a) => sum + a.percentage, 0) / attempts.length)
-      : 0;
-
-  const subs = (state.submissions || []).filter((s) => s.userId === userId);
-  const approvedSubmissions = subs.filter((s) => s.status === 'approved').length;
-  const pendingSubmissions = subs.filter((s) => s.status === 'pending').length;
-  const needsRevisionSubmissions = subs.filter((s) => s.status === 'needs_revision').length;
-
-  /** @type {import('../types/kord.d.ts').DashboardEnrolledCourse[]} */
-  const enrolledCourses = enrollments
-    .map((enr) => {
-      const course = (state.courses || []).find((c) => c.id === enr.courseId);
-      if (!course) return null;
-      const skill = (state.skills || []).find((s) => s.id === course.skillId);
-      const progress = computeCourseProgress({
-        course,
-        lessonProgress: userLessonProgress.filter((lp) => lp.courseId === course.id),
-        activityProgress: userActivityProgress.filter((ap) => ap.courseId === course.id),
-        assessments: state.quizzes || [],
-        quizAttempts: attempts,
-        challenges: state.challenges || [],
-        submissions: subs,
-        enrollment: enr,
-      });
-      return {
-        id: course.id,
-        slug: course.slug,
-        title: course.title,
-        skillTitle: skill?.title || '',
-        skillSlug: skill?.slug || '',
-        difficulty: course.difficulty,
-        estimatedDurationWeeks: course.estimatedDurationWeeks,
-        status: enr.status,
-        completionState: progress.completionState,
-        progress,
-      };
-    })
-    .filter((item) => item !== null);
-
-  const skillLevels = (state.userSkills || [])
-    .filter((us) => us.userId === userId)
-    .map((us) => {
-      const skill = (state.skills || []).find((s) => s.id === us.skillId);
-      return {
-        skillId: us.skillId,
-        slug: skill?.slug || '',
-        title: skill?.title || 'Skill',
-        category: skill?.category || '',
-        level: us.level,
-        updatedAt: us.updatedAt,
-      };
-    });
-
-  const recommendations = (await listRankedOpportunities(userId)).slice(0, 3);
-
-  return {
-    learning: {
-      activeCourses,
-      pausedCourses,
-      completedCourses,
-      activeRoadmaps: activeCourses,
-      pausedRoadmaps: pausedCourses,
-      completedLessons: completedProgress.length,
-      completedActivities: completedActivitiesCount,
-      minutesLearned,
-    },
-    understanding: {
-      passedQuizzes,
-      totalAttempts: attempts.length,
-      averageScore: averageQuizScore,
-    },
-    demonstrating: {
-      approvedSubmissions,
-      pendingSubmissions,
-      needsRevisionSubmissions,
-      totalSubmissions: subs.length,
-    },
-    enrolledCourses,
-    skillLevels,
-    weeklyMinutes,
-    hourlyDistribution,
-    recommendations,
-  };
+export async function getDashboardData(userId, { supabaseClient = supabase } = {}) {
+  const client = requireSupabaseClient(supabaseClient);
+  const [{ data, error }, recommendations] = await Promise.all([
+    client.rpc('get_dashboard'),
+    listRankedOpportunities(userId, client),
+  ]);
+  if (error) throw error;
+  return normalizeDashboardPayload(data || {}, recommendations.slice(0, 3));
 }

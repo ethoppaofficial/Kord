@@ -6,6 +6,7 @@
 
 /**
  * @param {import('../../../types/kord.d.ts').CourseBuilderHelpers['buildLesson']} buildLesson
+ * @param {import('../../../types/kord.d.ts').CourseBuilderHelpers['buildActivity']} buildActivity
  */
 export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
   return [
