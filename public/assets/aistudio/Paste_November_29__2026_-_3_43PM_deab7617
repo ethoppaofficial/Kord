@@ -1,0 +1,779 @@
+Kord Lesson Assignment Submission
+Technical Specification & Google AI Studio Prompt
+
+Approved product decisions | Implementation planning only | No production changes or deployment authorised
+
+1. Executive decision
+
+Implement a dedicated lesson-assignment submission and grading workflow, integrated with Kord’s existing learner lesson experience, administrator review experience, private evidence storage and course progression controls. Keep lesson assignments distinct from course-level capstone challenges.
+
+Submission methods: adaptive per assignment. Text, files, links or combinations are enabled only when relevant.
+
+Resubmissions: unlimited when an administrator requests revision. Preserve every submitted version and its review history.
+
+Completion: a required assignment is complete only after an authorised administrator approves it.
+
+Progression gate: a learner must submit the current lesson’s required assignment and receive approval before accessing the next lesson.
+
+Drafts, incomplete uploads and merely clicking lesson completion never satisfy the assignment requirement.
+
+No production database writes, migration application, content mutation, deployment or destructive action is authorised by this specification.
+
+2. Existing-state evidence and constraints
+
+Repository reviewed: https://github.com/ethoppaofficial/kord (default branch at inspection). Live Supabase project reviewed read-only: vqkoukltadvvhsvrelhy.
+
+The current public.submissions table is challenge-oriented: challenge_id is required. It stores user_id, course_id, evidence_url, repo_url, file_path, file_name, submission_text, explanation, status, rubric_scores, rubric_total, rubric_max, feedback, reviewer and review timestamps, plus an idempotency key.
+
+The existing submission repository uploads evidence to the private evidence bucket, calls the submit_challenge_evidence RPC, lists learner/admin submissions and supports signed evidence URLs and rubric review. The existing administrator review page has separate Practical Challenges and Written Assessments tabs.
+
+The live evidence bucket is private. The inspected storage upload policy permits learner-owned folder paths and extensions including PDF, PNG, JPG/JPEG, WebP, TXT, MD, CSV, ZIP, DOCX and several audio/video types. Its observed maximum size was 50 MiB. XLSX and PPTX were not in the observed extension allowlist.
+
+The activity_progress table stores user_id, activity_id, notes, completed, minutes_spent, completed_at and updated_at. It is not a versioned lesson-assignment submission record.
+
+The lessons table includes phase_id, position, title, introduction, objectives, blocks, videos, summary, completion_criteria, publication_status and is_required.
+
+The inspected submissions SELECT policy allows the owner or is_admin() to read submission rows. Storage evidence policies scope learner access by the first folder segment matching auth.uid() and allow admins. Full write policies, RPC definitions, all progression functions and route guards still require a complete audit before implementation.
+
+A LessonPage.js path guessed during inspection was not found. AI Studio must locate the actual route/page and navigation guard implementation rather than assuming filenames.
+
+Evidence boundary: this is a targeted inspection, not a complete source audit. The live schema and policy facts above were queried read-only. Do not infer that every frontend flow or database function is already secure or correct.
+
+3. Product scope and terminology
+
+Lesson assignment: an assessment attached to one lesson that requires a learner-created deliverable and, when configured as required, administrator review. Course capstone challenge: a course-level integrated competency assessment. Keep their records and reporting separate.
+
+In scope: assignment definition/configuration, adaptive submission methods, drafts, secure uploads, written work, links, immutable submission versions, admin grading, revision requests, approval, learner feedback, progress integration and server-enforced lesson access.
+
+Out of scope unless separately approved: replacing quizzes, changing capstone challenge semantics, automatic AI grading, plagiarism/originality claims, public file buckets, course redesign, production content backfill, or changing every existing lesson to require an assignment.
+
+4. Functional requirements
+
+FR-01: Administrators can create/edit/publish an assignment attached to exactly one lesson.
+
+FR-02: Assignment methods are configurable: rich-text response, file attachment, external URL, or allowed combinations.
+
+FR-03: Assignment configuration includes title, brief, instructions, expected deliverables, learner guidance, required/optional flag, max score, rubric, allowed MIME/extensions, max file size, max attachment count, optional text length bounds, optional due date and publication state.
+
+FR-04: Learners can save drafts, return after refresh/sign-in, edit drafts and preview before final submission.
+
+FR-05: Learners can submit the configured deliverables. The server validates ownership, assignment availability, allowed methods, required fields and limits.
+
+FR-06: Every final submission creates a versioned record. A new attempt/resubmission never overwrites a previous final submission.
+
+FR-07: Administrators can filter the lesson-assignment queue by course, phase, lesson, learner, status and date.
+
+FR-08: Administrators can securely view/download evidence, read text/link deliverables, score rubric criteria, provide overall feedback and approve or request revision.
+
+FR-09: A revision request reopens the learner workflow for a new version while preserving prior submissions, grades and feedback.
+
+FR-10: Learners can view submission status, submitted version, score, rubric breakdown and feedback when released.
+
+FR-11: Required assignment approval controls lesson completion and next-lesson access.
+
+FR-12: Optional assignments and lessons without assignments do not block progression.
+
+FR-13: All consequential submission/review operations are idempotent and protected against duplicate or racing requests.
+
+FR-14: Existing capstone and written-quiz review workflows continue to work unchanged.
+
+5. Learner and administrator workflows
+
+5.1 Learner workflow
+
+Open the current lesson. If it has a published required assignment, show its instructions and submission workspace.
+
+Choose only the methods enabled for that assignment. For example, a writing task may accept rich text and/or DOCX/PDF; a design task may accept PNG/JPG/PDF; a programming task may accept a repository URL and/or ZIP.
+
+Save draft at any time. Draft state is not submission and does not unlock the next lesson.
+
+Validate and preview all deliverables. Final submit creates an immutable submission version and moves the assignment to Submitted/Pending review.
+
+While pending review, the next lesson remains locked. Learner can inspect the submitted version but cannot alter it.
+
+If revision is requested, show reviewer feedback and allow another version. The next lesson remains locked.
+
+If approved, show score, rubric and feedback. The current lesson is marked assignment-complete and next lesson access is granted.
+
+5.2 Administrator workflow
+
+Open a dedicated Lesson Assignments queue, separate from the existing Capstone Challenges and Written Assessments queues.
+
+Filter and select a submission; inspect lesson/assignment context, learner identity, text, links and secured attachments.
+
+Score each rubric criterion within its configured maximum. Validate total score server-side; do not trust browser-submitted totals.
+
+Choose Approved or Needs revision. Approval requires a valid rubric/score and any required feedback. Revision requires actionable feedback.
+
+Record reviewer identity and timestamp. Approval triggers progression recalculation; revision keeps the learner blocked.
+
+Retain an audit trail for all review decisions and versions.
+
+6. Proposed data model (subject to schema audit)
+
+Prefer additive tables over repurposing public.submissions because its challenge_id is NOT NULL and its semantics are capstone-specific. Names below are proposals, not instructions to create schema before confirming existing objects, constraints, triggers and naming conventions.
+
+6.1 lesson_assignments
+
+id UUID primary key; lesson_id UUID FK to lessons; title; instructions/brief; expected_deliverables JSONB; required boolean; publication_status; max_score; rubric JSONB.
+
+submission_methods JSONB or constrained columns for allow_text, allow_files, allow_links; methods must be explicit per assignment.
+
+allowed_mime_types and allowed_extensions; max_file_size_bytes; max_attachments; optional min/max text length; optional due_at; created_by/updated_by and timestamps.
+
+Enforce one active published assignment per lesson initially unless product requirements explicitly call for multiple assignments. If multiple assignments are supported, progression requires approval of every required published assignment for that lesson.
+
+6.2 lesson_assignment_submissions
+
+id UUID primary key; assignment_id FK; user_id FK; version_number integer; status; response_text; external_links JSONB; explanation; submitted_at; created_at; updated_at; idempotency_key.
+
+Grading fields: rubric_scores JSONB, score_total, score_max, feedback, reviewed_by, reviewed_at, decision_at.
+
+Unique constraint on (assignment_id, user_id, version_number); unique idempotency key where appropriate. Keep a separate draft record or explicit draft state with safe update rules.
+
+Submitted versions become immutable to the learner. Admin review metadata may be written only through authorised server/database operations.
+
+6.3 lesson_assignment_submission_files
+
+id, submission_id FK, storage_bucket, storage_path, original_filename, safe_filename, detected_mime_type, file_size_bytes, checksum if feasible, uploaded_at.
+
+Do not store public URLs. Store private object paths and generate short-lived signed URLs after authorisation.
+
+Use one folder convention such as auth.uid()/lesson-assignments/{assignment_id}/{submission_id}/{safe-file-name}; confirm compatibility with existing storage policies before adopting.
+
+Alternative: combine file metadata in a JSONB column on the submission if repository conventions favour it. Prefer a separate file table if multiple files, auditability and retention operations are required.
+
+7. Assignment status model
+
+State
+
+Meaning
+
+Progression effect
+
+Draft
+
+Learner is composing; not submitted
+
+Blocked
+
+Submitted / Pending review
+
+Final version submitted and awaiting admin
+
+Blocked
+
+Needs revision
+
+Admin requested changes
+
+Blocked
+
+Approved
+
+Admin accepted and graded the work
+
+Unlock eligible next lesson
+
+Rejected / Closed (optional)
+
+Only if explicitly designed with appeal/reopen rules
+
+Blocked; do not silently treat as complete
+
+Do not use a generic status such as 'complete' to represent both learner submission and administrator approval. Keep workflow states explicit.
+
+8. Mandatory progression gate
+
+This is the highest-risk requirement. Enforce it in the authoritative data-access layer, not only in navigation UI. The next lesson must be denied when the immediately preceding required lesson assignment is missing, draft, pending review or needs revision.
+
+Define the course's canonical lesson order using existing phase.position and lesson.position, with deterministic tie-breakers and published/required semantics.
+
+When a learner requests lesson N, resolve the learner's enrolment/eligibility and determine all prerequisite lessons before N.
+
+For each prior lesson, preserve existing required-lesson, activity and assessment rules. If a published required lesson assignment exists, require at least one latest valid Approved submission for that assignment.
+
+The current lesson remains accessible so the learner can work on its assignment. The next lesson is locked until approval.
+
+A lesson without a required published assignment is governed by existing completion rules and is not blocked by this new feature.
+
+If a required assignment is unpublished/removed while learners have progress, do not silently invalidate or delete historical submissions. Define safe migration and grandfathering rules.
+
+Enforce access in route/page loaders and server-side database RPC/RLS or another authoritative backend gate. Direct URL requests, stale cached course outlines and client-side state manipulation must not bypass it.
+
+On admin approval, update/recompute lesson/course progress atomically or through a reliable database function/transaction. Do not trust a client-side progress update.
+
+Prevent race conditions where the learner opens the next lesson while an approval request is still committing.
+
+Recommended policy interpretation: the learner must submit the current lesson's required assignment, and the administrator must approve it, before the learner proceeds to the next lesson. This means a submission alone is insufficient. If a lesson contains multiple required assignments, all must be approved before progression.
+
+9. File handling and security
+
+Keep the evidence bucket private. Never make it public to simplify previews/downloads.
+
+Begin with currently verified types: PDF, PNG, JPG/JPEG, WebP, TXT, MD, CSV, ZIP, DOCX and existing audio/video types only where relevant. Add XLSX/PPTX only after explicit MIME/extension validation and storage-policy tests.
+
+Suggested defaults for new lesson assignments: up to 5 attachments, 25 MiB each, with assignment-specific lower limits. Do not exceed the observed 50 MiB bucket ceiling without separate infrastructure review.
+
+Validate extension, MIME, file signature/content where feasible, file size, attachment count, file name sanitisation and assignment-specific allowlist. Browser accept attributes are UX only, not security.
+
+Use learner-scoped storage paths; reject path traversal, absolute paths, mismatched user IDs and attempts to replace another learner's object.
+
+RLS: learners may read/write only their own drafts and permitted submission data; learners cannot set status=Approved, rubric scores, reviewer IDs, review timestamps or administrator feedback.
+
+Only verified admins may read all submissions, access signed evidence URLs and write grading decisions. Check existing is_admin() function and role policies.
+
+Use short-lived signed URLs generated only after checking row ownership/admin authority. Avoid logging signed URLs or sensitive document content.
+
+Consider malware scanning/quarantine if supported by current infrastructure; do not claim scanning exists unless implemented and verified.
+
+Apply retention and deletion rules carefully. Do not cascade-delete graded submissions or evidence when lesson content is edited.
+
+10. API/repository and UI integration
+
+Create a dedicated repository module (suggested name: lessonAssignmentRepository.js) with operations equivalent to:
+
+getLessonAssignment(lessonId) and adminUpsertLessonAssignment(payload).
+
+getLearnerAssignmentState(assignmentId, userId), saveLessonAssignmentDraft(payload), uploadLessonAssignmentFile(payload), submitLessonAssignment(payload).
+
+listLearnerLessonAssignmentSubmissions(assignmentId), getSignedLessonAssignmentFileUrl(fileId).
+
+adminListLessonAssignmentSubmissions(filters), adminReviewLessonAssignment(payload).
+
+canAccessLesson(courseId, lessonId, userId) or a canonical server-side progression function used by every route/API path.
+
+These are interface suggestions, not claims that such functions already exist. Reuse shared validation, idempotency, signed URL, toast, status badge and rubric components where appropriate. Do not duplicate challenge-specific assumptions or alter the current challenge repository contract.
+
+10.1 Learner interface
+
+Render assignment after lesson instructional content and before the next-lesson navigation.
+
+Show required/optional, accepted submission methods, allowed formats, limits, rubric and status.
+
+Provide rich-text editor for written work, multi-file picker/drop zone, external link input and explanation only when configured.
+
+Show upload progress, per-file validation errors, remove-before-submit action, draft save state, preview and explicit final-submit confirmation.
+
+After final submit, lock the submitted version. Show pending-review state and clearly explain that next lesson unlocks only after approval.
+
+When needs_revision, show feedback and allow a new version. Keep earlier versions read-only.
+
+When approved, show grade and feedback and refresh course outline/navigation state.
+
+10.2 Administrator interface
+
+Add a dedicated Lesson Assignments queue/tab. Keep current Capstone Challenges and Written Assessments tabs and behaviour intact.
+
+Show course, phase, lesson, assignment, learner, submitted time, version, status and age in queue.
+
+Detail view includes assignment rubric, written response, links, secured file previews/downloads and submission history.
+
+Rubric input is criterion-specific and bounded. Recalculate total on server. Require actionable feedback when requesting revision.
+
+Approval must be an explicit decision with confirmation. Log reviewer and timestamp.
+
+Support filters, pagination and empty/error/loading states. Avoid loading all attachments or all records at once.
+
+11. Migration and rollout safety
+
+First inspect all current schema objects, migrations, RPCs, triggers, indexes, RLS policies, storage policies, lesson navigation and progress functions.
+
+Do not edit already-applied migrations. Prepare a new additive migration only after confirming exact schema and migration sequence.
+
+Do not apply migrations to production. Do not seed, backfill, publish, update, delete or rewrite live curriculum data.
+
+Do not add required assignments to all existing lessons automatically. Inventory assignments first and propose an explicit mapping. Existing lessons without configured required assignments remain under existing rules.
+
+Prepare a local/test migration and rollback strategy. Prefer additive tables and functions; avoid modifying public.submissions constraints.
+
+Use feature flags or a staged enablement mechanism if supported, so the new gate can be tested on a controlled course before broad activation.
+
+Before enabling for existing learners, define grandfathering: how in-progress learners are treated when a new required assignment is attached to a lesson they already passed.
+
+Preserve capstone submissions, attempts, progress, enrolments, lesson IDs and course IDs.
+
+12. Test and acceptance plan
+
+ID
+
+Scenario
+
+Expected result
+
+T01
+
+Required assignment, no submission
+
+Current lesson opens; next lesson is denied.
+
+T02
+
+Draft saved and refresh
+
+Draft persists; next lesson remains denied.
+
+T03
+
+Upload permitted DOCX/PDF/PNG
+
+File is stored privately and appears to authorised admin.
+
+T04
+
+Disallowed extension/MIME or oversized file
+
+Upload is rejected server-side; no usable orphan object remains.
+
+T05
+
+Text-only writing assignment
+
+Learner can submit full written deliverable without forced attachment.
+
+T06
+
+Link-only or mixed assignment
+
+Only configured methods are accepted.
+
+T07
+
+Final submission
+
+Immutable version is created; queue shows pending review; next lesson remains denied.
+
+T08
+
+Admin requests revision
+
+Feedback persists; next lesson remains denied; learner can submit a new version.
+
+T09
+
+Unlimited revisions
+
+Multiple versions persist with separate timestamps and reviews.
+
+T10
+
+Admin approves
+
+Score/rubric/feedback persist; progress gate unlocks next lesson.
+
+T11
+
+Learner attempts forged approval/score
+
+Database rejects unauthorised write.
+
+T12
+
+Learner requests another learner's submission/file
+
+Access denied.
+
+T13
+
+Direct URL/API bypass
+
+Next lesson still denied until approval.
+
+T14
+
+Lesson has no required assignment
+
+Existing progression behaviour remains unchanged.
+
+T15
+
+Optional assignment
+
+Does not block progression unless explicitly configured required.
+
+T16
+
+Multiple required assignments on one lesson
+
+All required assignments must be approved.
+
+T17
+
+Capstone regression
+
+Existing challenge upload, review and grading remain functional.
+
+T18
+
+Concurrent submit/review requests
+
+No duplicate versions, double grading or inconsistent progress.
+
+T19
+
+Admin changes assignment after learner submits
+
+Historical submission remains readable and reviewable against its original assignment version.
+
+T20
+
+Admin approval rollback/error
+
+No premature unlock; state remains consistent.
+
+Run lint, build, relevant unit/integration tests and browser-level end-to-end tests. Report exact commands, outcomes, failures and limitations. A successful build is not proof of secure submission or progression enforcement. Do not claim user acceptance testing unless real users actually performed it.
+
+13. Definition of done
+
+Learner can submit every configured assignment type, including substantial written work.
+
+All final submissions are versioned and retained; requested revisions can be resubmitted without losing history.
+
+Administrators can review, grade, approve and request revisions with rubric and feedback.
+
+Required assignment approval is enforced in both UI and authoritative access-control path before next lesson access.
+
+Draft, pending and revision states never unlock progression.
+
+Optional/no-assignment lessons retain expected existing behaviour.
+
+RLS, storage policies, signed URL access and file validation pass security tests.
+
+Capstone challenge and quiz review systems pass regression tests.
+
+No production data has been modified and no deployment has occurred as part of this task.
+
+
+Kord | Lesson Assignment Submission Specification | Implementation planning only
+
+14. Complete Google AI Studio implementation prompt
+
+Copy the prompt below into Google AI Studio after connecting the current Kord repository. This prompt explicitly prohibits production writes and deployment.
+
+PROJECT: KORD LESSON ASSIGNMENT SUBMISSION, ADMINISTRATOR GRADING AND MANDATORY LESSON PROGRESSION GATE
+
+ROLE
+
+Act as a senior software engineer, Supabase/PostgreSQL security engineer, frontend engineer and test engineer. Work against the CURRENT connected repository. Inspect before editing. The project previously used vanilla JavaScript, HTML, CSS, ES modules, Vite and Supabase JS, but verify the current stack and conventions rather than assuming.
+
+ABSOLUTE SAFETY BOUNDARY
+
+This is implementation in the repository and local/test environment only.
+
+- DO NOT connect to or write production data.
+
+- DO NOT execute production INSERT, UPDATE, DELETE, TRUNCATE, ALTER, DROP or migration-application operations.
+
+- DO NOT apply migrations to the live Supabase project.
+
+- DO NOT deploy, publish, push to production or change hosting/auth settings.
+
+- DO NOT seed, reseed, bulk-update or rewrite existing curriculum.
+
+- DO NOT weaken RLS, make evidence storage public, expose secrets or request service-role keys.
+
+- You may inspect repository files and schema/migration definitions. If live read-only inspection is available, use it only for metadata/schema/policy verification. No production mutations.
+
+- Prepare additive migration files and local/test instructions only. Stop before any production application.
+
+- Do not claim work is deployed or live.
+
+APPROVED PRODUCT DECISIONS
+
+1. Submission methods are ADAPTIVE per assignment: rich-text response, file upload, external URL, or permitted combinations. Each assignment explicitly configures allowed methods.
+
+2. Resubmissions are UNLIMITED when an administrator requests revision. Preserve all versions, timestamps, scores and feedback.
+
+3. A required lesson assignment is complete only when an authorised administrator approves it.
+
+4. CRITICAL PROGRESSION RULE: a learner MUST submit the required assignment for the CURRENT lesson and receive administrator APPROVAL before the learner can access/proceed to the NEXT lesson. Draft does not count. Upload without final submission does not count. Submission pending review does not count. Needs revision does not count. Clicking “Mark complete” does not count.
+
+5. Lessons without a required published assignment and optional assignments retain existing progression rules.
+
+6. If multiple required assignments are attached to one lesson, every required assignment must be approved before the next lesson unlocks.
+
+7. Keep lesson assignments distinct from course-level capstone challenges and timed/written quizzes.
+
+KNOWN REPOSITORY/LIVE SCHEMA CONTEXT TO VERIFY
+
+- Repository: ethoppaofficial/kord.
+
+- Live Supabase project ID for metadata reference only: vqkoukltadvvhsvrelhy. Do not write to it.
+
+- Existing public.submissions is challenge-oriented and challenge_id is NOT NULL. It has user_id, course_id, evidence_url, repo_url, file_path, file_name, submission_text, explanation, status, rubric_scores, rubric_total, rubric_max, feedback, reviewed_by, reviewed_at, idempotency_key and timestamps.
+
+- Existing src/lib/repositories/submissionRepository.js implements challenge submission upload to private evidence storage, submit_challenge_evidence RPC, learner/admin listing, signed evidence URLs and rubric review.
+
+- Existing src/pages/admin/AdminSubmissionsPage.js has separate Practical Challenges and Written Assessments queues.
+
+- Existing src/pages/learner/ChallengePage.js is the capstone challenge UI.
+
+- public.activity_progress currently stores user_id, activity_id, notes, completed, minutes_spent, completed_at, updated_at. It is not a versioned lesson assignment system.
+
+- public.lessons has phase_id, position, title, introduction, objectives, blocks, videos, summary, completion_criteria, publication_status and is_required.
+
+- The live private evidence bucket was observed with a 50 MiB limit and an extension policy including pdf, png, jpg, jpeg, webp, txt, md, csv, zip, docx and audio/video formats. XLSX/PPTX were not in the observed extension allowlist. Re-check current policies before coding.
+
+- The existing submission SELECT policy allows owner or is_admin() access. Inspect all SELECT/INSERT/UPDATE/DELETE policies and relevant RPCs before designing changes.
+
+- Some guessed file paths may not exist. Search repository for actual lesson route/page, course navigation guards, progress calculations, repository functions, schema, storage policies and tests.
+
+PHASE 1: INSPECT AND REPORT BEFORE IMPLEMENTATION
+
+Inspect:
+
+- Full repository structure and current stack.
+
+- Actual learner lesson route/page and route guard.
+
+- Course hierarchy, lesson ordering, phase ordering and next-lesson navigation.
+
+- Existing lesson completion and course progress logic.
+
+- Lesson content/admin editor and any current assignment representation in blocks/content JSON.
+
+- Existing challenge submission repository/UI/RPC/schema.
+
+- Admin review queue and rubric components.
+
+- All relevant migrations, functions, triggers, RLS policies, storage policies and bucket limits.
+
+- Existing tests, mocks, scripts and conventions.
+
+Produce a concise architecture map, exact files to change, existing reusable components, gaps, risks and proposed additive schema. Do not invent filenames or database columns. Do not start coding until this inspection report is complete.
+
+PHASE 2: DESIGN THE DEDICATED LESSON ASSIGNMENT MODEL
+
+Do NOT repurpose public.submissions or make challenge_id nullable without a compelling, fully justified migration plan. Prefer dedicated additive tables because current submissions are capstone-specific.
+
+Propose and implement only after verifying existing schema:
+
+A. lesson_assignments:
+
+- UUID primary key and FK to one lesson.
+
+- title, brief/instructions, expected deliverables.
+
+- required flag and publication status.
+
+- adaptive allowed methods: rich text, file, external URL and combinations.
+
+- allowed MIME types/extensions.
+
+- per-file max size and max attachment count.
+
+- optional text length limits.
+
+- max score and rubric JSON.
+
+- optional due date.
+
+- created/updated by and timestamps.
+
+- Support multiple assignments per lesson only if progression logic can correctly require approval of all required published assignments.
+
+B. lesson_assignment_submissions:
+
+- assignment ID, learner user ID, version number.
+
+- status: draft, submitted/pending_review, needs_revision, approved.
+
+- rich text response, links and explanation fields.
+
+- rubric scores, total, max, feedback.
+
+- reviewer ID, reviewed/submitted/created timestamps.
+
+- idempotency key.
+
+- unique (assignment_id, user_id, version_number).
+
+- Drafts can be edited by owner. Final submitted versions must be immutable to learner.
+
+C. lesson_assignment_submission_files:
+
+- submission ID, private bucket/path, original and sanitised filenames, detected MIME, byte size, upload timestamp, optional checksum.
+
+- Keep file paths private. Do not store public URLs.
+
+- A JSONB file metadata approach is acceptable only if it meets multi-file, audit and retention requirements.
+
+Consider whether assignment snapshots/versioning are needed so edits to assignment instructions/rubric do not silently change how historical submissions are judged. Preserve a snapshot or immutable assignment version reference.
+
+PHASE 3: SECURITY
+
+- Keep the evidence bucket private.
+
+- Verify and extend policies additively. Do not weaken existing policies.
+
+- Learner can read/update only own draft; can read own final submissions and released feedback; cannot update final submitted content, scores, approval status, reviewer or admin feedback.
+
+- Only verified admins can see all submissions/files and grade.
+
+- Storage upload path must be scoped to auth.uid(); reject traversal, absolute paths and mismatched owner IDs.
+
+- Generate short-lived signed URLs only after checking row-level owner/admin permissions.
+
+- Validate on server/database side: assignment enabled methods, MIME allowlist, extension, size, file count, text length, URL format, assignment ownership and learner access.
+
+- Browser accept attributes are not security.
+
+- Use idempotent RPC or transaction for final submit and review.
+
+- Never trust client-supplied score totals or role flags.
+
+- Do not expose correct private evidence links in logs.
+
+- Do not claim malware scanning unless implemented.
+
+PHASE 4: LEARNER EXPERIENCE
+
+At the end of the appropriate lesson, render the assignment workspace.
+
+- Display title, clear instructions, deliverables, rubric, allowed methods, formats, limits, required/optional and due date if configured.
+
+- Show only enabled input methods.
+
+- Rich text editor for substantial written tasks. Do not force file uploads for articles, stories, reports or other text-native tasks.
+
+- Multi-file upload where enabled, external links where enabled, explanation field only if configured.
+
+- Save draft and restore after refresh/session return.
+
+- Validate, preview and explicitly confirm final submission.
+
+- Show upload progress and per-file errors.
+
+- Final submit creates immutable version and pending-review state.
+
+- While pending or needs_revision, show clear status and explain next lesson is locked until approval.
+
+- On revision request, display admin feedback and allow a new version. Preserve all previous versions.
+
+- After approval, show score, rubric and feedback; refresh navigation/progress.
+
+- The learner must not be able to edit an already submitted version.
+
+PHASE 5: ADMIN EXPERIENCE
+
+Add a dedicated Lesson Assignments queue/tab. Do not merge its semantics with Capstone Challenges or Written Assessments.
+
+- Filter by course, phase, lesson, assignment, learner, status and date.
+
+- Detail view shows assignment snapshot, learner, version history, written response, links and secure file preview/download.
+
+- Rubric criteria have individual bounded scores.
+
+- Server computes score total and checks score bounds.
+
+- Admin decisions: Approved or Needs revision.
+
+- Requesting revision requires actionable feedback.
+
+- Approval requires valid grading data and records reviewer/time.
+
+- Preserve every review decision/version.
+
+- Update/recompute progress through a trusted server/database function after approval.
+
+- Add pagination, loading, empty, error and success states.
+
+PHASE 6: AUTHORITATIVE PROGRESSION GATE
+
+This is a core requirement and must not be implemented only by hiding a Next button.
+
+Find every path by which learners can load a lesson: navigation, direct URL, route loader, data repository, deep links and any RPC/API.
+
+Implement a canonical server-side access check:
+
+1. Resolve the enrolled learner and canonical course lesson order using actual phase.position and lesson.position, with deterministic tie-breakers.
+
+2. For target lesson N, inspect all prerequisite lessons before N under existing required lesson rules.
+
+3. For every prerequisite lesson with a published required assignment, require latest valid submission state APPROVED. If multiple required assignments exist, all must be approved.
+
+4. Draft, no submission, submitted/pending_review and needs_revision all deny access to the next lesson.
+
+5. Current lesson remains accessible so the learner can complete its assignment.
+
+6. Lessons without required assignments and optional assignments do not add a new gate; preserve existing rules.
+
+7. On admin approval, recalculate progress/eligibility atomically or via trusted RPC/transaction.
+
+8. Do not let client-side state or cached course outline bypass the check.
+
+9. A user must not gain access by manually changing a route, local storage, request payload or progress flag.
+
+10. Define behaviour for unpublishing/deleting/changing a required assignment after learners have progress. Do not destroy historic data. Propose safe grandfathering/version semantics.
+
+Do not silently change course-level completion rules. Ensure lesson-level gate composes correctly with existing course and capstone completion logic.
+
+PHASE 7: TESTS
+
+Add unit/integration/end-to-end tests using project conventions and mocks. At minimum test:
+
+- Required assignment absent: next lesson denied.
+
+- Draft saved and refreshed: still denied.
+
+- Permitted DOCX/PDF/PNG uploads.
+
+- Disallowed type, forged MIME, oversized file and excessive attachment count rejected.
+
+- Rich-text-only assignment succeeds without a file.
+
+- Link-only and mixed methods follow configuration.
+
+- Final submission creates version and appears in admin queue.
+
+- Pending review denies next lesson.
+
+- Needs revision denies next lesson and allows new version.
+
+- Unlimited resubmissions preserve all versions and feedback.
+
+- Admin approval persists rubric/score and unlocks next lesson.
+
+- Learner cannot forge approval, grade or reviewer fields.
+
+- Learner cannot read another learner’s submission or file.
+
+- Direct URL/API access is denied until approval.
+
+- Optional/no-assignment lesson preserves existing behaviour.
+
+- Multiple required assignments all must be approved.
+
+- Concurrent requests do not create duplicate submissions or inconsistent progression.
+
+- Assignment edit does not corrupt historical review.
+
+- Existing capstone submission/review and quiz grading regression tests pass.
+
+Run lint, build and relevant tests. Report exact commands and actual results. Do not claim user acceptance testing.
+
+PHASE 8: DELIVERABLES AND STOP CONDITION
+
+Deliver:
+
+1. Inspection report and architecture map.
+
+2. Files changed and why.
+
+3. Additive migration files prepared, not applied to production.
+
+4. RLS/storage/RPC design and security review.
+
+5. Learner and admin workflow implemented in code.
+
+6. Tests added and actual results.
+
+7. Local/test instructions and rollback plan.
+
+8. Outstanding risks and unverified behaviour.
+
+STOP before any production migration application, production data modification, deployment or push-to-live. Ask for explicit approval before any consequential production operation. Never say deployed, live or production-ready unless actually verified and explicitly authorised.
+
+Start with Phase 1 inspection. Do not skip it. Do not fabricate schema, functions, test results or file paths. Implement only against verified current repository conventions.
+
+Kord | Lesson Assignment Submission Specification | Imple
