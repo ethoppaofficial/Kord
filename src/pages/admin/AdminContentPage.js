@@ -5,6 +5,7 @@ import {
   getCourseById,
   adminUpsertCategory,
   adminUpsertSkill,
+  adminSetSkillCatalogueActive,
   adminUpsertCourse,
   adminSetCourseStatus,
   adminCreateCourseVersion,
@@ -21,6 +22,16 @@ import {
   adminListCourseImportHistory,
   adminRestoreCourseSnapshot,
 } from '../../lib/repositories/contentRepository.js';
+import {
+  getLessonAssignments,
+  adminUpsertLessonAssignment,
+  adminDeleteOrArchiveLessonAssignment,
+} from '../../lib/repositories/lessonAssignmentRepository.js';
+import {
+  DEFAULT_ALLOWED_MIME_TYPES,
+  MIME_EXTENSION_MAP,
+  validateLessonAssignmentConfig,
+} from '../../lib/validators.js';
 import { DIFFICULTY_LEVELS } from '../../lib/constants.js';
 import {
   CONTENT_PACKAGE_SCHEMA_VERSION,
@@ -61,6 +72,7 @@ let catalogCategoryFilter = 'All';
 let catalogCourseStatusFilter = 'all';
 /** @type {string | null} */
 let editingSkillId = null;
+let showArchivedLegacy = false;
 
 // Stateful Simplified Lesson Editor state
 /** @type {string | null} */
@@ -98,6 +110,94 @@ let draftQuestions = [
 let draftVideos = [];
 /** @type {import('../../types/kord.d.ts').FurtherReadingItem[]} */
 let draftResources = [];
+
+// Stateful Lesson Assignment Authoring state (per edited lesson)
+const FILE_TYPE_PRESETS = [
+  { id: 'pdf', label: 'PDF (.pdf)', mimes: ['application/pdf'] },
+  { id: 'images', label: 'Images (.png, .jpg, .webp)', mimes: ['image/png', 'image/jpeg', 'image/webp'] },
+  { id: 'text', label: 'Text & Markdown (.txt, .md, .csv)', mimes: ['text/plain', 'text/markdown', 'text/csv'] },
+  { id: 'zip', label: 'ZIP Archive (.zip)', mimes: ['application/zip'] },
+  { id: 'docx', label: 'Word Doc (.docx)', mimes: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'] },
+  { id: 'audio', label: 'Audio (.mp3, .wav, .m4a, .ogg, .webm)', mimes: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/webm', 'audio/ogg'] },
+  { id: 'video', label: 'Video (.mp4, .webm, .mov)', mimes: ['video/mp4', 'video/webm', 'video/quicktime'] },
+];
+
+function createEmptyAssignmentDraft() {
+  return {
+    title: '',
+    instructions: '',
+    expectedDeliverablesText: '',
+    learnerGuidance: '',
+    required: true,
+    publicationStatus: 'draft',
+    allowText: true,
+    allowFiles: true,
+    allowLinks: true,
+    requireExplanation: false,
+    allowedMimeTypes: [...DEFAULT_ALLOWED_MIME_TYPES],
+    maxFileSizeMb: 25,
+    maxAttachments: 5,
+    minTextLength: 20,
+    maxTextLength: 20000,
+    maxScore: 20,
+    dueAt: '',
+    rubric: /** @type {Array<{ id: string; label: string; description: string; maxPoints: number }>} */ ([
+      { id: 'crit-1', label: 'Accuracy & Completeness', description: 'Addresses all deliverable requirements.', maxPoints: 10 },
+      { id: 'crit-2', label: 'Practical Execution & Clarity', description: 'Demonstrates applied understanding.', maxPoints: 10 },
+    ]),
+  };
+}
+
+/** @type {string | null} */
+let editingAssignmentId = null;
+let assignmentFormOpen = false;
+let assignmentFormError = '';
+let assignmentDraft = createEmptyAssignmentDraft();
+
+function resetAssignmentBuilder() {
+  editingAssignmentId = null;
+  assignmentFormOpen = false;
+  assignmentFormError = '';
+  assignmentDraft = createEmptyAssignmentDraft();
+}
+
+/** @param {import('../../types/kord.d.ts').LessonAssignment} a */
+function loadAssignmentIntoBuilder(a) {
+  editingAssignmentId = a.id;
+  assignmentFormOpen = true;
+  assignmentFormError = '';
+  const mimes =
+    Array.isArray(a.allowedMimeTypes) && a.allowedMimeTypes.length > 0
+      ? a.allowedMimeTypes.slice()
+      : [...DEFAULT_ALLOWED_MIME_TYPES];
+  assignmentDraft = {
+    title: a.title || '',
+    instructions: a.instructions || '',
+    expectedDeliverablesText: (a.expectedDeliverables || []).join('\n'),
+    learnerGuidance: a.learnerGuidance || '',
+    required: a.required !== false,
+    publicationStatus: a.publicationStatus || 'draft',
+    allowText: Boolean(a.allowText),
+    allowFiles: Boolean(a.allowFiles),
+    allowLinks: Boolean(a.allowLinks),
+    requireExplanation: Boolean(a.requireExplanation),
+    allowedMimeTypes: mimes,
+    maxFileSizeMb: Math.max(1, Math.min(50, Math.round((Number(a.maxFileSizeBytes || 26214400) / (1024 * 1024)) * 10) / 10)),
+    maxAttachments: Number(a.maxAttachments || 5),
+    minTextLength: Number(a.minTextLength ?? 20),
+    maxTextLength: Number(a.maxTextLength ?? 20000),
+    maxScore: Number(a.maxScore || 20),
+    dueAt: a.dueAt ? String(a.dueAt).slice(0, 16) : '',
+    rubric: Array.isArray(a.rubric)
+      ? a.rubric.map((r, idx) => ({
+          id: String(r.id || `crit-${idx + 1}`),
+          label: String(r.label || ''),
+          description: String(r.description || ''),
+          maxPoints: Number(r.maxPoints || 5),
+        }))
+      : [],
+  };
+}
 
 // Stateful Bulk Content Import / Export / Recovery state
 let importJsonText = '';
@@ -167,6 +267,7 @@ function resetLessonBuilder() {
   ];
   draftVideos = [];
   draftResources = [];
+  resetAssignmentBuilder();
 }
 
 /** @returns {ReturnType<typeof assembleLessonFromEditor>} */
@@ -205,6 +306,7 @@ registerSessionCleanup(() => {
   catalogCategoryFilter = 'All';
   catalogCourseStatusFilter = 'all';
   editingSkillId = null;
+  showArchivedLegacy = false;
   lessonPreviewOpen = true;
   resetLessonBuilder();
   resetImportExportState();
@@ -361,17 +463,23 @@ function loadLessonIntoBuilder(lesson) {
         ];
   draftVideos = structuredClone(article.videos || []);
   draftResources = structuredClone(article.furtherReading || []);
+  resetAssignmentBuilder();
 }
 
 /**
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderAdminContentPage({ currentPath, rerender }) {
+export async function renderAdminContentPage({ currentPath, rerender, supabaseClient }) {
   const [categories, skills, courses] = await Promise.all([
-    listCategories(),
-    listSkills({ includeDrafts: true }),
-    listAllCourses({ includeDrafts: true }),
+    listCategories(supabaseClient),
+    listSkills({
+      includeDrafts: true,
+      includeArchived: showArchivedLegacy,
+      includeRetired: showArchivedLegacy,
+      client: supabaseClient,
+    }),
+    listAllCourses({ includeDrafts: true, includeArchived: showArchivedLegacy, client: supabaseClient }),
   ]);
 
   if (!selectedSkillId || !skills.some((s) => s.id === selectedSkillId)) {
@@ -386,7 +494,11 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
   }
   const activeCourseSummary = courses.find((c) => c.id === selectedCourseId) || null;
   const activeCourse = activeCourseSummary
-    ? (await getCourseById(activeCourseSummary.id, { includeDrafts: true })) || activeCourseSummary
+    ? (await getCourseById(activeCourseSummary.id, {
+        includeDrafts: true,
+        includeArchived: showArchivedLegacy,
+        client: supabaseClient,
+      })) || activeCourseSummary
     : null;
   const publishCheck = activeCourse ? validateCourseForPublish(activeCourse) : null;
   const phases = activeCourse?.phases || [];
@@ -398,6 +510,20 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
 
   if (editingLessonId && !phaseLessons.some((l) => l.id === editingLessonId)) {
     editingLessonId = null;
+    resetAssignmentBuilder();
+  }
+
+  /** @type {import('../../types/kord.d.ts').LessonAssignment[]} */
+  let editingLessonAssignments = [];
+  if (activeTab === 'lessons' && editingLessonId) {
+    try {
+      editingLessonAssignments = await getLessonAssignments(editingLessonId, {
+        includeDrafts: true,
+        client: supabaseClient,
+      });
+    } catch {
+      editingLessonAssignments = [];
+    }
   }
 
   const editCourseObj = courseFormMode === 'edit' && activeCourse ? activeCourse : null;
@@ -473,11 +599,17 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
         <p class="page-subtitle">Manage ${courses.length} courses, ${skills.length} competencies, modules, article-style lessons, assessments, bulk JSON import/export, and snapshot recovery.</p>
       </div>
 
-      <div class="segmented" role="tablist">
-        <button type="button" class="segmented-btn ${activeTab === 'courses' ? 'is-active' : ''}" data-admin-tab="courses">Courses &amp; Modules</button>
-        <button type="button" class="segmented-btn ${activeTab === 'lessons' ? 'is-active' : ''}" data-admin-tab="lessons">Lesson Editor</button>
-        <button type="button" class="segmented-btn ${activeTab === 'import_export' ? 'is-active' : ''}" data-admin-tab="import_export">Import / Export</button>
-        <button type="button" class="segmented-btn ${activeTab === 'catalog' ? 'is-active' : ''}" data-admin-tab="catalog">Categories &amp; Skills (${skills.length})</button>
+      <div style="display:flex; flex-direction:column; align-items:flex-end; gap:10px;">
+        <div class="segmented" role="tablist">
+          <button type="button" class="segmented-btn ${activeTab === 'courses' ? 'is-active' : ''}" data-admin-tab="courses">Courses &amp; Modules</button>
+          <button type="button" class="segmented-btn ${activeTab === 'lessons' ? 'is-active' : ''}" data-admin-tab="lessons">Lesson Editor</button>
+          <button type="button" class="segmented-btn ${activeTab === 'import_export' ? 'is-active' : ''}" data-admin-tab="import_export">Import / Export</button>
+          <button type="button" class="segmented-btn ${activeTab === 'catalog' ? 'is-active' : ''}" data-admin-tab="catalog">Categories &amp; Skills (${skills.length})</button>
+        </div>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--color-text-secondary); cursor:pointer;">
+          <input type="checkbox" id="toggle-archived-curriculum" ${showArchivedLegacy ? 'checked' : ''} />
+          <span>Show retired &amp; archived legacy curriculum</span>
+        </label>
       </div>
     </div>
 
@@ -489,11 +621,15 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
           <div class="field">
             <label class="field-label" for="admin-course-skill">Filter by Parent / Associated Skill</label>
             <select class="select" id="admin-course-skill">
-              ${skills
-                .map(
-                  (s) => `<option value="${escapeHtml(s.id)}" ${s.id === selectedSkillId ? 'selected' : ''}>${escapeHtml(s.title)} (${escapeHtml(s.category)} · ${s.courseCount} courses)</option>`
-                )
-                .join('')}
+              ${
+                skills.length > 0
+                  ? skills
+                      .map(
+                        (s) => `<option value="${escapeHtml(s.id)}" ${s.id === selectedSkillId ? 'selected' : ''}>${escapeHtml(s.title)} (${escapeHtml(s.category)} · ${s.courseCount} courses)</option>`
+                      )
+                      .join('')
+                  : '<option value="">No active skills yet — create one in Categories &amp; Skills</option>'
+              }
             </select>
           </div>
           <div class="field">
@@ -764,7 +900,12 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
                 <label><input type="checkbox" name="ruleAssessments" ${(editCourseObj?.completionRules?.requireAllAssessments ?? true) ? 'checked' : ''} /> Require graded assessments</label>
                 <label><input type="checkbox" name="ruleChallengeApproval" ${(editCourseObj?.completionRules?.requireChallengeApproval ?? true) ? 'checked' : ''} /> Require admin capstone approval for Verified</label>
               </div>
-              <button type="submit" class="btn btn-primary btn-sm">${editCourseObj ? 'Save course changes' : 'Create course'}</button>
+              ${
+                !editCourseObj && skills.length === 0
+                  ? '<p style="font-size:12.5px; color:var(--color-text-muted); margin:0;">Create a skill in Categories &amp; Skills first before creating a course.</p>'
+                  : ''
+              }
+              <button type="submit" class="btn btn-primary btn-sm" ${!editCourseObj && skills.length === 0 ? 'disabled' : ''}>${editCourseObj ? 'Save course changes' : 'Create course'}</button>
             </form>
           </div>
 
@@ -911,21 +1052,29 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
           <div class="field">
             <label class="field-label" for="builder-course-select">Target Course</label>
             <select class="select" id="builder-course-select">
-              ${courses
-                .map(
-                  (c) => `<option value="${escapeHtml(c.id)}" ${c.id === selectedCourseId ? 'selected' : ''}>${escapeHtml(c.skill?.title || '')} — ${escapeHtml(c.title)}</option>`
-                )
-                .join('')}
+              ${
+                courses.length > 0
+                  ? courses
+                      .map(
+                        (c) => `<option value="${escapeHtml(c.id)}" ${c.id === selectedCourseId ? 'selected' : ''}>${escapeHtml(c.skill?.title || '')} — ${escapeHtml(c.title)}</option>`
+                      )
+                      .join('')
+                  : '<option value="">No active courses yet</option>'
+              }
             </select>
           </div>
           <div class="field">
             <label class="field-label" for="builder-phase-select">Target Module / Phase</label>
             <select class="select" id="builder-phase-select">
-              ${phases
-                .map(
-                  (p) => `<option value="${escapeHtml(p.id)}" ${p.id === selectedPhaseId ? 'selected' : ''}>Module ${p.position}: ${escapeHtml(p.title)}</option>`
-                )
-                .join('')}
+              ${
+                phases.length > 0
+                  ? phases
+                      .map(
+                        (p) => `<option value="${escapeHtml(p.id)}" ${p.id === selectedPhaseId ? 'selected' : ''}>Module ${p.position}: ${escapeHtml(p.title)}</option>`
+                      )
+                      .join('')
+                  : '<option value="">No modules yet</option>'
+              }
             </select>
           </div>
           <div class="field">
@@ -1199,6 +1348,252 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
             : ''
         }
       </div>
+
+      <!-- Dedicated Lesson Assignments Authoring Panel (Decoupled from #admin-lesson-form) -->
+      <section class="card la-admin-panel" id="admin-lesson-assignments-panel" style="margin-top:20px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
+          <div>
+            <h2 class="section-heading" style="margin:0;">Lesson Assignments (${editingLessonAssignments.length})</h2>
+            <p style="font-size:12.5px; color:var(--color-text-muted); margin:2px 0 0;">
+              Attach required or optional practical deliverables directly to this lesson. Required published assignments gate progression to the next lesson until approved.
+            </p>
+          </div>
+          ${
+            editingLessonId
+              ? `<button type="button" class="btn btn-primary btn-sm" id="la-new-assignment-btn">
+                  ${assignmentFormOpen && !editingAssignmentId ? 'Close New Assignment' : '+ New Assignment'}
+                </button>`
+              : ''
+          }
+        </div>
+
+        ${
+          !editingLessonId
+            ? `<div class="card-workspace" style="padding:14px; font-size:13.5px; color:var(--color-text-secondary);">
+                Save the lesson first (draft or published) or select an existing lesson above to configure Lesson Assignments.
+              </div>`
+            : `
+              ${
+                editingLessonAssignments.length > 0
+                  ? `<div class="divider-list" style="margin-bottom:14px;">
+                      ${editingLessonAssignments
+                        .map((asg, aIdx) => {
+                          const methods = [
+                            asg.allowText ? 'Text' : '',
+                            asg.allowFiles ? 'Files' : '',
+                            asg.allowLinks ? 'Links' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' + ');
+                          return `
+                            <div class="divider-row" style="align-items:center; flex-wrap:wrap; gap:10px;">
+                              <div style="flex:1; min-width:220px;">
+                                <div class="meta-line" style="margin-bottom:2px;">
+                                  <span class="mono-num">#${aIdx + 1}</span>
+                                  <span class="meta-sep">·</span>
+                                  <span>${asg.required ? 'Required' : 'Optional'}</span>
+                                  <span class="meta-sep">·</span>
+                                  <span>${escapeHtml(methods || 'None')}</span>
+                                  <span class="meta-sep">·</span>
+                                  <span class="mono-num">Max ${asg.maxScore} pts</span>
+                                  ${asg.rubric?.length ? `<span class="meta-sep">·</span><span class="mono-num">${asg.rubric.length} rubric criteria</span>` : ''}
+                                </div>
+                                <strong style="color:var(--color-navy);">${escapeHtml(asg.title)}</strong>
+                              </div>
+                              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                ${renderStatusBadge(asg.publicationStatus)}
+                                <button type="button" class="btn btn-secondary btn-sm" data-la-edit-asg="${escapeHtml(asg.id)}">Edit</button>
+                                <button type="button" class="btn btn-danger btn-sm" data-la-del-asg="${escapeHtml(asg.id)}">Delete / Archive</button>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>`
+                  : `<p style="font-size:13.5px; color:var(--color-text-muted); margin-bottom:12px;">No assignments configured for this lesson yet.</p>`
+              }
+
+              ${
+                assignmentFormOpen
+                  ? (() => {
+                      const rubricComputedScore = assignmentDraft.rubric.reduce(
+                        (s, r) => s + Math.max(0, Number(r.maxPoints || 0)),
+                        0
+                      );
+                      const effectiveMaxScore =
+                        assignmentDraft.rubric.length > 0 ? rubricComputedScore : assignmentDraft.maxScore;
+                      return `
+                        <form id="admin-lesson-assignment-form" class="card-workspace form-stack" style="padding:16px;">
+                          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <strong style="font-size:1rem; color:var(--color-navy);">
+                              ${editingAssignmentId ? 'Edit Lesson Assignment' : 'Create Lesson Assignment'}
+                            </strong>
+                            <button type="button" class="btn btn-ghost btn-sm" id="la-cancel-asg-btn">Cancel</button>
+                          </div>
+
+                          <div class="lab-grid-3">
+                            <div class="field">
+                              <label class="field-label" for="la-asg-title">Assignment title</label>
+                              <input class="input" id="la-asg-title" data-la-asg-field="title" required value="${escapeHtml(assignmentDraft.title)}" placeholder="e.g. Week 1 Applied Briefing" />
+                            </div>
+                            <div class="field">
+                              <label class="field-label" for="la-asg-pub">Publication status</label>
+                              <select class="select" id="la-asg-pub" data-la-asg-field="publicationStatus">
+                                <option value="draft" ${assignmentDraft.publicationStatus === 'draft' ? 'selected' : ''}>Draft (Admin only)</option>
+                                <option value="published" ${assignmentDraft.publicationStatus === 'published' ? 'selected' : ''}>Published (Active for learners)</option>
+                                <option value="archived" ${assignmentDraft.publicationStatus === 'archived' ? 'selected' : ''}>Archived (Hidden)</option>
+                              </select>
+                            </div>
+                            <div class="field">
+                              <label class="field-label" for="la-asg-due">Optional due date</label>
+                              <input class="input" id="la-asg-due" type="datetime-local" data-la-asg-field="dueAt" value="${escapeHtml(assignmentDraft.dueAt)}" />
+                            </div>
+                          </div>
+
+                          <div style="display:flex; gap:18px; flex-wrap:wrap;">
+                            <label style="display:inline-flex; align-items:center; gap:8px; font-size:13px; color:var(--color-navy); cursor:pointer;">
+                              <input type="checkbox" data-la-asg-bool="required" ${assignmentDraft.required ? 'checked' : ''} />
+                              <span>Required for next-lesson progression &amp; lesson completion</span>
+                            </label>
+                            <label style="display:inline-flex; align-items:center; gap:8px; font-size:13px; color:var(--color-navy); cursor:pointer;">
+                              <input type="checkbox" data-la-asg-bool="requireExplanation" ${assignmentDraft.requireExplanation ? 'checked' : ''} />
+                              <span>Require explanation note (20+ chars)</span>
+                            </label>
+                          </div>
+
+                          <div class="field">
+                            <label class="field-label" for="la-asg-instr">Instructions</label>
+                            <textarea class="textarea" id="la-asg-instr" data-la-asg-field="instructions" style="min-height:84px;" placeholder="Explain the assignment requirements clearly…">${escapeHtml(assignmentDraft.instructions)}</textarea>
+                          </div>
+
+                          <div class="lab-grid-2">
+                            <div class="field">
+                              <label class="field-label" for="la-asg-deliv">Expected deliverables (one per line)</label>
+                              <textarea class="textarea" id="la-asg-deliv" data-la-asg-field="expectedDeliverablesText" style="min-height:70px;" placeholder="Written synthesis&#10;Annotated PDF or screenshot">${escapeHtml(assignmentDraft.expectedDeliverablesText)}</textarea>
+                            </div>
+                            <div class="field">
+                              <label class="field-label" for="la-asg-guidance">Learner guidance / tips (optional)</label>
+                              <textarea class="textarea" id="la-asg-guidance" data-la-asg-field="learnerGuidance" style="min-height:70px;" placeholder="Highlight edge cases or checklist reminders…">${escapeHtml(assignmentDraft.learnerGuidance)}</textarea>
+                            </div>
+                          </div>
+
+                          <div style="border-top:1px solid var(--color-border); padding-top:12px;">
+                            <strong style="display:block; font-size:13px; color:var(--color-navy); margin-bottom:8px;">Allowed submission formats</strong>
+                            <div style="display:flex; gap:18px; flex-wrap:wrap; margin-bottom:10px;">
+                              <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer;">
+                                <input type="checkbox" data-la-asg-bool="allowText" ${assignmentDraft.allowText ? 'checked' : ''} />
+                                <span>Written response</span>
+                              </label>
+                              <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer;">
+                                <input type="checkbox" data-la-asg-bool="allowFiles" ${assignmentDraft.allowFiles ? 'checked' : ''} />
+                                <span>File attachments</span>
+                              </label>
+                              <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer;">
+                                <input type="checkbox" data-la-asg-bool="allowLinks" ${assignmentDraft.allowLinks ? 'checked' : ''} />
+                                <span>External URLs</span>
+                              </label>
+                            </div>
+
+                            ${
+                              assignmentDraft.allowText
+                                ? `<div class="lab-grid-2" style="margin-bottom:10px;">
+                                    <div class="field">
+                                      <label class="field-label" for="la-asg-min-text">Min text chars</label>
+                                      <input class="input" id="la-asg-min-text" type="number" min="0" max="50000" data-la-asg-num="minTextLength" value="${assignmentDraft.minTextLength}" />
+                                    </div>
+                                    <div class="field">
+                                      <label class="field-label" for="la-asg-max-text">Max text chars (<= 50,000)</label>
+                                      <input class="input" id="la-asg-max-text" type="number" min="1" max="50000" data-la-asg-num="maxTextLength" value="${assignmentDraft.maxTextLength}" />
+                                    </div>
+                                  </div>`
+                                : ''
+                            }
+
+                            ${
+                              assignmentDraft.allowFiles
+                                ? `<div style="display:flex; flex-direction:column; gap:10px;">
+                                    <div class="lab-grid-2">
+                                      <div class="field">
+                                        <label class="field-label" for="la-asg-max-mb">Max file size (MB, max 50)</label>
+                                        <input class="input" id="la-asg-max-mb" type="number" min="1" max="50" step="1" data-la-asg-num="maxFileSizeMb" value="${assignmentDraft.maxFileSizeMb}" />
+                                      </div>
+                                      <div class="field">
+                                        <label class="field-label" for="la-asg-max-att">Max attachments (1–10)</label>
+                                        <input class="input" id="la-asg-max-att" type="number" min="1" max="10" data-la-asg-num="maxAttachments" value="${assignmentDraft.maxAttachments}" />
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <div style="font-size:12px; font-weight:600; color:var(--color-navy); margin-bottom:6px;">Accepted file categories (subset of private evidence bucket)</div>
+                                      <div style="display:flex; gap:12px; flex-wrap:wrap;">
+                                        ${FILE_TYPE_PRESETS.map((preset) => {
+                                          const checked = preset.mimes.every((m) =>
+                                            assignmentDraft.allowedMimeTypes.includes(m)
+                                          );
+                                          return `
+                                            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
+                                              <input type="checkbox" data-la-mime-preset="${escapeHtml(preset.id)}" ${checked ? 'checked' : ''} />
+                                              <span>${escapeHtml(preset.label)}</span>
+                                            </label>
+                                          `;
+                                        }).join('')}
+                                      </div>
+                                    </div>
+                                  </div>`
+                                : ''
+                            }
+                          </div>
+
+                          <div style="border-top:1px solid var(--color-border); padding-top:12px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+                              <strong style="font-size:13px; color:var(--color-navy);">
+                                Grading rubric (${assignmentDraft.rubric.length} criteria · Max score: ${effectiveMaxScore} pts)
+                              </strong>
+                              <button type="button" class="btn btn-secondary btn-sm" id="la-add-rubric-row-btn">+ Add criterion</button>
+                            </div>
+
+                            ${
+                              assignmentDraft.rubric.length > 0
+                                ? `<div style="display:flex; flex-direction:column; gap:8px;">
+                                    ${assignmentDraft.rubric
+                                      .map(
+                                        (crit, rIdx) => `
+                                      <div class="la-admin-rubric-row">
+                                        <input class="input" data-la-rubric-idx="${rIdx}" data-la-rubric-key="label" value="${escapeHtml(crit.label)}" placeholder="Criterion label" />
+                                        <input class="input" data-la-rubric-idx="${rIdx}" data-la-rubric-key="description" value="${escapeHtml(crit.description)}" placeholder="Description (optional)" />
+                                        <input class="input" type="number" min="1" max="100" data-la-rubric-idx="${rIdx}" data-la-rubric-key="maxPoints" value="${crit.maxPoints}" style="width:84px;" />
+                                        <button type="button" class="btn btn-danger btn-sm" data-la-rm-rubric="${rIdx}">Remove</button>
+                                      </div>
+                                    `
+                                      )
+                                      .join('')}
+                                  </div>`
+                                : `<div class="field" style="max-width:220px;">
+                                    <label class="field-label" for="la-asg-max-score">Total max score (points)</label>
+                                    <input class="input" id="la-asg-max-score" type="number" min="1" max="1000" data-la-asg-num="maxScore" value="${assignmentDraft.maxScore}" />
+                                  </div>`
+                            }
+                          </div>
+
+                          ${
+                            assignmentFormError
+                              ? `<div class="la-inline-error" role="alert">${escapeHtml(assignmentFormError)}</div>`
+                              : ''
+                          }
+
+                          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                            <button type="submit" class="btn btn-primary btn-sm" id="la-save-asg-btn">
+                              ${editingAssignmentId ? 'Save Assignment Changes' : 'Create Assignment'}
+                            </button>
+                            <button type="button" class="btn btn-ghost btn-sm" id="la-cancel-asg-btn-2">Cancel</button>
+                          </div>
+                        </form>
+                      `;
+                    })()
+                  : ''
+              }
+            `
+        }
+      </section>
     `
           : activeTab === 'import_export'
             ? `
@@ -1207,12 +1602,16 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
           <div class="field">
             <label class="field-label" for="import-course-select">Target Course for Export, Bulk Import &amp; Recovery</label>
             <select class="select" id="import-course-select">
-              ${courses
-                .map(
-                  (c) =>
-                    `<option value="${escapeHtml(c.id)}" ${c.id === selectedCourseId ? 'selected' : ''}>${escapeHtml(c.title)} (${escapeHtml(c.slug)} · v${Number(c.version || 1)} · ${escapeHtml(c.publicationStatus || 'draft')})</option>`
-                )
-                .join('')}
+              ${
+                courses.length > 0
+                  ? courses
+                      .map(
+                        (c) =>
+                          `<option value="${escapeHtml(c.id)}" ${c.id === selectedCourseId ? 'selected' : ''}>${escapeHtml(c.title)} (${escapeHtml(c.slug)} · v${Number(c.version || 1)} · ${escapeHtml(c.publicationStatus || 'draft')})</option>`
+                      )
+                      .join('')
+                  : '<option value="">No active courses yet</option>'
+              }
             </select>
           </div>
           ${
@@ -1588,19 +1987,22 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
             </div>
           </div>
           <div class="divider-list">
-            ${filteredCatalogSkills
-              .map((s) => {
-                const pubCnt = Number(s.courseCount || 0);
-                const draftCnt = Number(s.draftCourseCount || 0);
-                const courseSummary =
-                  pubCnt > 0 && draftCnt > 0
-                    ? `${pubCnt} published · ${draftCnt} draft`
-                    : pubCnt > 0
-                      ? `${pubCnt} published ${pubCnt === 1 ? 'course' : 'courses'}`
-                      : draftCnt > 0
-                        ? `${draftCnt} in development (draft)`
-                        : 'No courses yet';
-                return `
+            ${
+              filteredCatalogSkills.length === 0
+                ? '<p style="font-size:13.5px; color:var(--color-text-muted); margin:0;">No active skills match the current filter. Create an independent skill on the right or enable "Show archived legacy curriculum" above.</p>'
+                : filteredCatalogSkills
+                    .map((s) => {
+                      const pubCnt = Number(s.courseCount || 0);
+                      const draftCnt = Number(s.draftCourseCount || 0);
+                      const courseSummary =
+                        pubCnt > 0 && draftCnt > 0
+                          ? `${pubCnt} published · ${draftCnt} draft`
+                          : pubCnt > 0
+                            ? `${pubCnt} published ${pubCnt === 1 ? 'course' : 'courses'}`
+                            : draftCnt > 0
+                              ? `${draftCnt} in development (draft)`
+                              : 'No courses yet';
+                      return `
                   <div class="divider-row" style="align-items:flex-start; flex-wrap:wrap;">
                     <div style="min-width:200px; flex:1;">
                       <div style="font-weight:700; color:var(--color-navy);">${escapeHtml(s.title)}</div>
@@ -1614,16 +2016,21 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
                     </div>
                     <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                       ${renderStatusBadge(s.publicationStatus || 'published')}
+                      ${s.isCatalogueActive === false ? '<span class="badge" style="background:var(--color-surface-muted); color:var(--color-text-muted);">Retired</span>' : ''}
                       <button type="button" class="btn btn-secondary btn-sm" data-edit-skill="${escapeHtml(s.id)}">Edit</button>
                       <button type="button" class="btn btn-secondary btn-sm" data-add-course-skill="${escapeHtml(s.id)}">+ Course</button>
                       <button type="button" class="btn btn-ghost btn-sm" data-toggle-skill-pub="${escapeHtml(s.id)}">
                         ${s.publicationStatus === 'draft' ? 'Publish' : 'Set Draft'}
                       </button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-toggle-skill-active="${escapeHtml(s.id)}">
+                        ${s.isCatalogueActive === false ? 'Restore' : 'Retire'}
+                      </button>
                     </div>
                   </div>
                 `;
-              })
-              .join('')}
+                    })
+                    .join('')
+            }
           </div>
         </section>
 
@@ -1706,6 +2113,17 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
     html: renderAdminLayout({ currentPath, innerHtml }),
     /** @param {HTMLElement} root */
     bind(root) {
+      root.querySelector('#toggle-archived-curriculum')?.addEventListener('change', (e) => {
+        showArchivedLegacy = /** @type {HTMLInputElement} */ (e.target).checked;
+        selectedSkillId = null;
+        selectedCourseId = null;
+        selectedPhaseId = null;
+        editingSkillId = null;
+        resetLessonBuilder();
+        resetImportExportState();
+        rerender({ silent: true });
+      });
+
       root.querySelectorAll('[data-admin-tab]').forEach((node) => {
         const btn = /** @type {HTMLElement} */ (node);
         btn.addEventListener('click', () => {
@@ -2310,6 +2728,210 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
         }
       });
 
+      // Lesson Assignments authoring handlers
+      root.querySelector('#la-new-assignment-btn')?.addEventListener('click', () => {
+        if (assignmentFormOpen && !editingAssignmentId) {
+          resetAssignmentBuilder();
+        } else {
+          resetAssignmentBuilder();
+          assignmentFormOpen = true;
+        }
+        rerender({ silent: true });
+      });
+
+      root.querySelector('#la-cancel-asg-btn')?.addEventListener('click', () => {
+        resetAssignmentBuilder();
+        rerender({ silent: true });
+      });
+      root.querySelector('#la-cancel-asg-btn-2')?.addEventListener('click', () => {
+        resetAssignmentBuilder();
+        rerender({ silent: true });
+      });
+
+      root.querySelectorAll('[data-la-edit-asg]').forEach((node) => {
+        const btn = /** @type {HTMLButtonElement} */ (node);
+        btn.addEventListener('click', () => {
+          const found = editingLessonAssignments.find((a) => a.id === btn.dataset.laEditAsg);
+          if (found) {
+            loadAssignmentIntoBuilder(found);
+            rerender({ silent: true });
+          }
+        });
+      });
+
+      root.querySelectorAll('[data-la-del-asg]').forEach((node) => {
+        const btn = /** @type {HTMLButtonElement} */ (node);
+        btn.addEventListener('click', async () => {
+          const aid = btn.dataset.laDelAsg || '';
+          if (!aid) return;
+          try {
+            const res = await adminDeleteOrArchiveLessonAssignment(aid, supabaseClient);
+            if (editingAssignmentId === aid) resetAssignmentBuilder();
+            showToast(
+              res.action === 'deleted'
+                ? 'Unused assignment deleted.'
+                : 'Assignment archived (existing learner submissions preserved).',
+              'info'
+            );
+            rerender({ silent: true });
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Unable to delete/archive assignment.', 'error');
+          }
+        });
+      });
+
+      root.querySelectorAll('[data-la-asg-field]').forEach((node) => {
+        const el = /** @type {HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement} */ (node);
+        el.addEventListener('input', () => {
+          const key = el.dataset.laAsgField;
+          if (!key) return;
+          /** @type {Record<string, any>} */ (assignmentDraft)[key] = el.value;
+          assignmentFormError = '';
+        });
+      });
+
+      root.querySelectorAll('[data-la-asg-num]').forEach((node) => {
+        const el = /** @type {HTMLInputElement} */ (node);
+        el.addEventListener('input', () => {
+          const key = el.dataset.laAsgNum;
+          if (!key) return;
+          /** @type {Record<string, any>} */ (assignmentDraft)[key] = Number(el.value || 0);
+          assignmentFormError = '';
+        });
+      });
+
+      root.querySelectorAll('[data-la-asg-bool]').forEach((node) => {
+        const el = /** @type {HTMLInputElement} */ (node);
+        el.addEventListener('change', () => {
+          const key = el.dataset.laAsgBool;
+          if (!key) return;
+          /** @type {Record<string, any>} */ (assignmentDraft)[key] = el.checked;
+          assignmentFormError = '';
+          if (key === 'allowText' || key === 'allowFiles') {
+            rerender({ silent: true });
+          }
+        });
+      });
+
+      root.querySelectorAll('[data-la-mime-preset]').forEach((node) => {
+        const el = /** @type {HTMLInputElement} */ (node);
+        el.addEventListener('change', () => {
+          const preset = FILE_TYPE_PRESETS.find((p) => p.id === el.dataset.laMimePreset);
+          if (!preset) return;
+          const set = new Set(assignmentDraft.allowedMimeTypes);
+          if (el.checked) {
+            preset.mimes.forEach((m) => set.add(m));
+          } else {
+            preset.mimes.forEach((m) => set.delete(m));
+          }
+          assignmentDraft.allowedMimeTypes = Array.from(set);
+          assignmentFormError = '';
+        });
+      });
+
+      root.querySelector('#la-add-rubric-row-btn')?.addEventListener('click', () => {
+        assignmentDraft.rubric.push({
+          id: `crit-${Date.now().toString(36)}-${assignmentDraft.rubric.length + 1}`,
+          label: '',
+          description: '',
+          maxPoints: 5,
+        });
+        rerender({ silent: true });
+      });
+
+      root.querySelectorAll('[data-la-rm-rubric]').forEach((node) => {
+        const btn = /** @type {HTMLButtonElement} */ (node);
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.laRmRubric || 0);
+          assignmentDraft.rubric.splice(idx, 1);
+          rerender({ silent: true });
+        });
+      });
+
+      root.querySelectorAll('[data-la-rubric-idx]').forEach((node) => {
+        const el = /** @type {HTMLInputElement} */ (node);
+        el.addEventListener('input', () => {
+          const idx = Number(el.dataset.laRubricIdx || 0);
+          const key = el.dataset.laRubricKey;
+          const row = assignmentDraft.rubric[idx];
+          if (!row || !key) return;
+          if (key === 'maxPoints') row.maxPoints = Number(el.value || 0);
+          else if (key === 'label') row.label = el.value;
+          else if (key === 'description') row.description = el.value;
+          assignmentFormError = '';
+        });
+      });
+
+      root.querySelector('#admin-lesson-assignment-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!editingLessonId) return;
+        const mimes = assignmentDraft.allowFiles ? assignmentDraft.allowedMimeTypes : [];
+        const exts = Array.from(
+          new Set(mimes.flatMap((m) => MIME_EXTENSION_MAP[m] || []))
+        );
+        const rubricClean = assignmentDraft.rubric.map((r, i) => ({
+          id: String(r.id || `crit-${i + 1}`).trim(),
+          label: String(r.label || '').trim(),
+          description: String(r.description || '').trim(),
+          maxPoints: Math.round(Number(r.maxPoints || 0)),
+        }));
+        const computedMaxScore =
+          rubricClean.length > 0
+            ? rubricClean.reduce((sum, r) => sum + r.maxPoints, 0)
+            : Math.round(Number(assignmentDraft.maxScore || 20));
+        const maxFileSizeBytes = Math.round(Number(assignmentDraft.maxFileSizeMb || 25) * 1024 * 1024);
+
+        const payload = {
+          id: editingAssignmentId || undefined,
+          lessonId: editingLessonId,
+          title: assignmentDraft.title.trim(),
+          instructions: assignmentDraft.instructions.trim(),
+          expectedDeliverables: assignmentDraft.expectedDeliverablesText
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          learnerGuidance: assignmentDraft.learnerGuidance.trim(),
+          required: Boolean(assignmentDraft.required),
+          publicationStatus: assignmentDraft.publicationStatus,
+          allowText: Boolean(assignmentDraft.allowText),
+          allowFiles: Boolean(assignmentDraft.allowFiles),
+          allowLinks: Boolean(assignmentDraft.allowLinks),
+          requireExplanation: Boolean(assignmentDraft.requireExplanation),
+          allowedMimeTypes: mimes,
+          allowedExtensions: exts,
+          maxFileSizeBytes,
+          maxAttachments: Math.round(Number(assignmentDraft.maxAttachments || 5)),
+          minTextLength: Math.round(Number(assignmentDraft.minTextLength ?? 20)),
+          maxTextLength: Math.round(Number(assignmentDraft.maxTextLength ?? 20000)),
+          maxScore: computedMaxScore,
+          rubric: rubricClean,
+          dueAt: assignmentDraft.dueAt ? new Date(assignmentDraft.dueAt).toISOString() : null,
+        };
+
+        const check = validateLessonAssignmentConfig(payload);
+        if (!check.valid) {
+          assignmentFormError = Object.values(check.errors)[0] || 'Fix assignment configuration errors.';
+          showToast(assignmentFormError, 'error');
+          rerender({ silent: true });
+          return;
+        }
+
+        try {
+          await adminUpsertLessonAssignment(payload, supabaseClient);
+          showToast(
+            editingAssignmentId ? 'Lesson assignment updated.' : 'Lesson assignment created.',
+            'success'
+          );
+          resetAssignmentBuilder();
+          rerender({ silent: true });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to save lesson assignment.';
+          assignmentFormError = msg;
+          showToast(msg, 'error');
+          rerender({ silent: true });
+        }
+      });
+
       // Catalog tab handlers
       root.querySelector('#admin-cat-filter')?.addEventListener('change', (e) => {
         catalogCategoryFilter = /** @type {HTMLSelectElement} */ (e.target).value;
@@ -2401,6 +3023,22 @@ export async function renderAdminContentPage({ currentPath, rerender }) {
             rerender({ silent: true });
           } catch (err) {
             showToast(err instanceof Error ? err.message : 'Unable to update skill status.', 'error');
+          }
+        });
+      });
+
+      root.querySelectorAll('[data-toggle-skill-active]').forEach((node) => {
+        const btn = /** @type {HTMLElement} */ (node);
+        btn.addEventListener('click', async () => {
+          const skill = skills.find((s) => s.id === btn.dataset.toggleSkillActive);
+          if (!skill) return;
+          const nextActive = skill.isCatalogueActive === false;
+          try {
+            await adminSetSkillCatalogueActive(skill.id, nextActive);
+            showToast(`${nextActive ? 'Restored' : 'Retired'} ${skill.title} ${nextActive ? 'to' : 'from'} the active catalogue.`, 'success');
+            rerender({ silent: true });
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Unable to update skill catalogue visibility.', 'error');
           }
         });
       });

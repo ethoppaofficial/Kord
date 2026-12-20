@@ -29,6 +29,116 @@ export function computeProjectedCompletionDate({ enrolledAt, remainingMinutes, r
 }
 
 /**
+ * Checks whether a completed enrollment predates a newly published required assignment.
+ * @param {{ createdAt?: string | null }} assignment
+ * @param {{ completionState?: string | null; completedAt?: string | null } | null | undefined} enrollment
+ * @returns {boolean}
+ */
+export function isGrandfatheredLessonAssignment(assignment, enrollment) {
+  if (!enrollment || !assignment?.createdAt) return false;
+  const state = String(enrollment.completionState || '');
+  if (state !== 'completed' && state !== 'completed_verified') return false;
+  if (!enrollment.completedAt) return false;
+  const completedMs = new Date(enrollment.completedAt).getTime();
+  const createdMs = new Date(assignment.createdAt).getTime();
+  return !Number.isNaN(completedMs) && !Number.isNaN(createdMs) && completedMs < createdMs;
+}
+
+/**
+ * Computes sequential lock status across canonical published phases/lessons order.
+ * @param {{
+ *   orderedPhases?: import('../types/kord.d.ts').Phase[];
+ *   lessonAssignments?: import('../types/kord.d.ts').LessonAssignment[];
+ *   lessonAssignmentSubmissions?: import('../types/kord.d.ts').LessonAssignmentSubmission[];
+ *   enrollment?: import('../types/kord.d.ts').CourseEnrollment | null;
+ * }} params
+ */
+export function computeLessonLockState({
+  orderedPhases = [],
+  lessonAssignments = [],
+  lessonAssignmentSubmissions = [],
+  enrollment = null,
+}) {
+  const approvedAssignmentIds = new Set(
+    (lessonAssignmentSubmissions || [])
+      .filter((s) => s.status === 'approved')
+      .map((s) => s.assignmentId)
+  );
+
+  /** @type {Map<string, import('../types/kord.d.ts').LessonAssignment[]>} */
+  const assignmentsByLessonId = new Map();
+  (lessonAssignments || [])
+    .filter((a) => a.publicationStatus === 'published')
+    .slice()
+    .sort((a, b) => Number(a.position || 1) - Number(b.position || 1))
+    .forEach((a) => {
+      const list = assignmentsByLessonId.get(a.lessonId) || [];
+      list.push(a);
+      assignmentsByLessonId.set(a.lessonId, list);
+    });
+
+  /** @type {Record<string, { locked: boolean; blockingLessonId: string | null; blockingLessonTitle: string | null; blockingPhaseId: string | null; blockingAssignmentIds: string[] }>} */
+  const lessonLockById = {};
+  /** @type {Record<string, import('../types/kord.d.ts').LessonAssignment[]>} */
+  const unapprovedAssignmentsByLessonId = {};
+
+  /** @type {{ lessonId: string; lessonTitle: string; phaseId: string; assignmentIds: string[] } | null} */
+  let firstBlocker = null;
+
+  const sortedPhases = (orderedPhases || [])
+    .filter((p) => p.publicationStatus !== 'draft' && p.publicationStatus !== 'archived')
+    .slice()
+    .sort((a, b) => Number(a.position || 0) - Number(b.position || 0) || String(a.id).localeCompare(String(b.id)));
+
+  for (const phase of sortedPhases) {
+    const sortedLessons = (phase.lessons || [])
+      .filter((l) => l.publicationStatus !== 'draft' && l.publicationStatus !== 'archived')
+      .slice()
+      .sort((a, b) => Number(a.position || 0) - Number(b.position || 0) || String(a.id).localeCompare(String(b.id)));
+
+    for (const lesson of sortedLessons) {
+      lessonLockById[lesson.id] = firstBlocker
+        ? {
+            locked: true,
+            blockingLessonId: firstBlocker.lessonId,
+            blockingLessonTitle: firstBlocker.lessonTitle,
+            blockingPhaseId: firstBlocker.phaseId,
+            blockingAssignmentIds: firstBlocker.assignmentIds.slice(),
+          }
+        : {
+            locked: false,
+            blockingLessonId: null,
+            blockingLessonTitle: null,
+            blockingPhaseId: null,
+            blockingAssignmentIds: [],
+          };
+
+      const reqAssignments = (assignmentsByLessonId.get(lesson.id) || []).filter(
+        (a) => a.required !== false && !isGrandfatheredLessonAssignment(a, enrollment)
+      );
+      const unapproved = reqAssignments.filter((a) => !approvedAssignmentIds.has(a.id));
+      unapprovedAssignmentsByLessonId[lesson.id] = unapproved;
+
+      if (!firstBlocker && unapproved.length > 0) {
+        firstBlocker = {
+          lessonId: lesson.id,
+          lessonTitle: lesson.title,
+          phaseId: phase.id,
+          assignmentIds: unapproved.map((a) => a.id),
+        };
+      }
+    }
+  }
+
+  return {
+    lessonLockById,
+    unapprovedAssignmentsByLessonId,
+    assignmentsByLessonId,
+    approvedAssignmentIds,
+  };
+}
+
+/**
  * @param {{
  *   phase: import('../types/kord.d.ts').Phase | null | undefined;
  *   lessonProgress?: import('../types/kord.d.ts').LessonProgressEntry[];
@@ -37,6 +147,9 @@ export function computeProjectedCompletionDate({ enrolledAt, remainingMinutes, r
  *   quizAttempts?: import('../types/kord.d.ts').QuizAttempt[];
  *   challenges?: import('../types/kord.d.ts').Challenge[];
  *   submissions?: import('../types/kord.d.ts').Submission[];
+ *   lessonAssignments?: import('../types/kord.d.ts').LessonAssignment[];
+ *   lessonAssignmentSubmissions?: import('../types/kord.d.ts').LessonAssignmentSubmission[];
+ *   enrollment?: import('../types/kord.d.ts').CourseEnrollment | null;
  * }} params
  * @returns {import('../types/kord.d.ts').PhaseProgressSummary}
  */
@@ -48,6 +161,9 @@ export function computePhaseProgress({
   quizAttempts = [],
   challenges = [],
   submissions = [],
+  lessonAssignments = [],
+  lessonAssignmentSubmissions = [],
+  enrollment = null,
 }) {
   const orderedLessons = (phase?.lessons || [])
     .filter((l) => l.publicationStatus !== 'draft' && l.publicationStatus !== 'archived')
@@ -86,7 +202,7 @@ export function computePhaseProgress({
   );
   const passedAssessmentsCount = phaseAssessments.filter((q) => {
     const hasPassThreshold =
-      q.passPercent !== null && q.passPercent !== undefined && q.passPercent !== '';
+      q.passPercent !== null && q.passPercent !== undefined && String(q.passPercent).trim() !== '';
     return quizAttempts.some(
       (a) =>
         a.quizId === q.id &&
@@ -95,20 +211,44 @@ export function computePhaseProgress({
     );
   }).length;
 
-  const phaseChallenges = challenges.filter((c) => c.phaseId === phase?.id && c.isRequired !== false);
+  const phaseChallenges = challenges.filter(
+    (c) =>
+      c.publicationStatus !== 'draft' &&
+      c.publicationStatus !== 'archived' &&
+      c.phaseId === phase?.id &&
+      c.isRequired !== false
+  );
   const approvedChallengesCount = phaseChallenges.filter((c) =>
     submissions.some((s) => s.challengeId === c.id && s.status === 'approved')
+  ).length;
+
+  const phaseRequiredAssignments = (lessonAssignments || []).filter(
+    (a) =>
+      a.publicationStatus === 'published' &&
+      a.required !== false &&
+      visibleLessonIds.has(a.lessonId) &&
+      !isGrandfatheredLessonAssignment(a, enrollment)
+  );
+  const approvedAssignmentIds = new Set(
+    (lessonAssignmentSubmissions || [])
+      .filter((s) => s.status === 'approved')
+      .map((s) => s.assignmentId)
+  );
+  const approvedLessonAssignmentsCount = phaseRequiredAssignments.filter((a) =>
+    approvedAssignmentIds.has(a.id)
   ).length;
 
   const totalUnits =
     requiredLessons.length +
     requiredActivities.length +
     phaseAssessments.length +
+    phaseRequiredAssignments.length +
     phaseChallenges.length;
   const doneUnits =
     completedLessonsCount +
     completedActivitiesCount +
     passedAssessmentsCount +
+    approvedLessonAssignmentsCount +
     approvedChallengesCount;
   const progressPercent = totalUnits > 0 ? Math.min(100, Math.round((doneUnits / totalUnits) * 100)) : 0;
 
@@ -117,6 +257,7 @@ export function computePhaseProgress({
     completedLessonsCount >= requiredLessons.length &&
     completedActivitiesCount >= requiredActivities.length &&
     passedAssessmentsCount >= phaseAssessments.length &&
+    approvedLessonAssignmentsCount >= phaseRequiredAssignments.length &&
     approvedChallengesCount >= phaseChallenges.length;
 
   return {
@@ -129,6 +270,8 @@ export function computePhaseProgress({
     completedActivitiesCount,
     assessmentsCount: phaseAssessments.length,
     passedAssessmentsCount,
+    requiredLessonAssignmentsCount: phaseRequiredAssignments.length,
+    approvedLessonAssignmentsCount,
     challengesCount: phaseChallenges.length,
     approvedChallengesCount,
     totalLessonsMinutes,
@@ -148,6 +291,8 @@ export function computePhaseProgress({
  *   quizAttempts?: import('../types/kord.d.ts').QuizAttempt[];
  *   challenges?: import('../types/kord.d.ts').Challenge[];
  *   submissions?: import('../types/kord.d.ts').Submission[];
+ *   lessonAssignments?: import('../types/kord.d.ts').LessonAssignment[];
+ *   lessonAssignmentSubmissions?: import('../types/kord.d.ts').LessonAssignmentSubmission[];
  *   enrollment?: import('../types/kord.d.ts').CourseEnrollment | null;
  * }} params
  * @returns {import('../types/kord.d.ts').CourseProgressSummary}
@@ -160,6 +305,8 @@ export function computeCourseProgress({
   quizAttempts = [],
   challenges = [],
   submissions = [],
+  lessonAssignments = [],
+  lessonAssignmentSubmissions = [],
   enrollment = null,
 }) {
   const phases = (course?.phases || [])
@@ -186,6 +333,8 @@ export function computeCourseProgress({
   );
   const requiredCourseChallenges = challenges.filter(
     (c) =>
+      c.publicationStatus !== 'draft' &&
+      c.publicationStatus !== 'archived' &&
       c.courseId === course.id &&
       c.isRequired !== false &&
       (!c.phaseId || publishedPhaseIds.has(c.phaseId))
@@ -203,6 +352,9 @@ export function computeCourseProgress({
       quizAttempts,
       challenges: requiredCourseChallenges,
       submissions,
+      lessonAssignments,
+      lessonAssignmentSubmissions,
+      enrollment,
     });
     phaseProgressById[p.id] = pp;
     if (pp.isCompleted) completedPhasesCount += 1;
@@ -234,7 +386,7 @@ export function computeCourseProgress({
 
   const passedAssessmentsCount = courseAssessments.filter((q) => {
     const hasPassThreshold =
-      q.passPercent !== null && q.passPercent !== undefined && q.passPercent !== '';
+      q.passPercent !== null && q.passPercent !== undefined && String(q.passPercent).trim() !== '';
     return quizAttempts.some(
       (a) =>
         a.quizId === q.id &&
@@ -258,9 +410,26 @@ export function computeCourseProgress({
     requireChallengeApproval: true,
   };
 
+  const requiredCourseAssignments = (lessonAssignments || []).filter(
+    (a) =>
+      a.publicationStatus === 'published' &&
+      a.required !== false &&
+      publishedLessonIds.has(a.lessonId) &&
+      !isGrandfatheredLessonAssignment(a, enrollment)
+  );
+  const approvedAssignmentIds = new Set(
+    (lessonAssignmentSubmissions || [])
+      .filter((s) => s.status === 'approved')
+      .map((s) => s.assignmentId)
+  );
+  const approvedLessonAssignmentsCount = requiredCourseAssignments.filter((a) =>
+    approvedAssignmentIds.has(a.id)
+  ).length;
+
   const lessonsOk = !rules.requireAllRequiredLessons || doneLessonsCount >= requiredLessons.length;
   const activitiesOk = rules.requireAllActivities === false || doneActivitiesCount >= requiredActivities.length;
   const assessmentsOk = !rules.requireAllAssessments || passedAssessmentsCount >= courseAssessments.length;
+  const assignmentsOk = approvedLessonAssignmentsCount >= requiredCourseAssignments.length;
   const challengesSubmittedOk =
     rules.requireChallengeSubmission === false || submittedChallengesCount >= requiredCourseChallenges.length;
   const challengesApprovedOk =
@@ -270,21 +439,24 @@ export function computeCourseProgress({
     requiredLessons.length > 0 ||
     requiredActivities.length > 0 ||
     courseAssessments.length > 0 ||
+    requiredCourseAssignments.length > 0 ||
     requiredCourseChallenges.length > 0;
 
   const totalUnits =
     requiredLessons.length +
     requiredActivities.length +
     courseAssessments.length +
+    requiredCourseAssignments.length +
     requiredCourseChallenges.length;
   const doneUnits =
     doneLessonsCount +
     doneActivitiesCount +
     passedAssessmentsCount +
+    approvedLessonAssignmentsCount +
     approvedChallengesCount;
   const progressPercent = totalUnits > 0 ? Math.min(100, Math.round((doneUnits / totalUnits) * 100)) : 0;
 
-  const instructionalDone = hasContent && lessonsOk && activitiesOk && assessmentsOk;
+  const instructionalDone = hasContent && lessonsOk && activitiesOk && assessmentsOk && assignmentsOk;
   const practicalApproved =
     requiredCourseChallenges.length > 0 && approvedChallengesCount >= requiredCourseChallenges.length;
 
@@ -319,6 +491,8 @@ export function computeCourseProgress({
     phaseProgressById,
     assessmentsCount: courseAssessments.length,
     passedAssessmentsCount,
+    requiredLessonAssignmentsCount: requiredCourseAssignments.length,
+    approvedLessonAssignmentsCount,
     challengesCount: requiredCourseChallenges.length,
     submittedChallengesCount,
     approvedChallengesCount,
@@ -330,6 +504,7 @@ export function computeCourseProgress({
     lessonsOk,
     activitiesOk,
     assessmentsOk,
+    assignmentsOk,
     challengesOk: challengesApprovedOk,
     practicalApproved,
     completionState,

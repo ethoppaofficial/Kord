@@ -11,6 +11,7 @@ export type CourseCompletionState =
   | 'completed'
   | 'completed_verified';
 export type SubmissionStatus = 'pending' | 'approved' | 'needs_revision';
+export type LessonAssignmentStatus = 'draft' | 'submitted' | 'needs_revision' | 'approved';
 export type AssessmentReviewStatus = 'auto_graded' | 'pending_review' | 'reviewed';
 
 export type ThemeMode = 'light' | 'dark';
@@ -203,11 +204,14 @@ export interface Skill {
   prerequisites?: string[];
   supportedByCourseSlug?: string | null;
   publicationStatus?: PublicationStatus | string;
+  isCatalogueActive?: boolean;
+  retiredAt?: string | null;
   roadmapStatus?: string;
   estHours?: number;
   outcomes?: string[];
   courseCount?: number;
   draftCourseCount?: number;
+  archivedCourseCount?: number;
   totalCourseCount?: number;
   courses?: Course[];
   skillCheckQuizId?: string | null;
@@ -298,6 +302,7 @@ export interface Lesson {
   isRequired?: boolean;
   completionCriteria?: string;
   publicationStatus?: PublicationStatus | string;
+  assignments?: LessonAssignment[];
 }
 
 export interface PhaseActivity {
@@ -704,6 +709,7 @@ export interface Challenge {
   deliverableHint?: string;
   maxScore: number;
   passingScore: number;
+  publicationStatus?: PublicationStatus | string;
   rubric?: RubricCriterion[];
 }
 
@@ -738,6 +744,125 @@ export interface Submission {
   userEmail?: string;
   challengeTitle?: string;
   skillTitle?: string;
+}
+
+export interface LessonAssignment {
+  id: string;
+  lessonId: string;
+  position: number;
+  title: string;
+  instructions: string;
+  expectedDeliverables: string[];
+  learnerGuidance: string;
+  required: boolean;
+  publicationStatus: PublicationStatus | string;
+  allowText: boolean;
+  allowFiles: boolean;
+  allowLinks: boolean;
+  requireExplanation: boolean;
+  allowedMimeTypes: string[];
+  allowedExtensions: string[];
+  maxFileSizeBytes: number;
+  maxAttachments: number;
+  minTextLength: number;
+  maxTextLength: number;
+  maxScore: number;
+  rubric: RubricCriterion[];
+  dueAt?: string | null;
+  versionNumber: number;
+  createdBy?: string | null;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface LessonAssignmentSnapshot {
+  assignmentId?: string;
+  versionNumber?: number;
+  title?: string;
+  instructions?: string;
+  expectedDeliverables?: string[];
+  learnerGuidance?: string;
+  required?: boolean;
+  allowText?: boolean;
+  allowFiles?: boolean;
+  allowLinks?: boolean;
+  requireExplanation?: boolean;
+  maxScore?: number;
+  rubric?: RubricCriterion[];
+  dueAt?: string | null;
+}
+
+export interface LessonAssignmentSubmissionFile {
+  id: string;
+  submissionId: string;
+  assignmentId?: string;
+  userId?: string;
+  storageBucket: string;
+  storagePath: string;
+  originalFilename: string;
+  safeFilename: string;
+  detectedMimeType: string;
+  fileSizeBytes: number;
+  checksum?: string;
+  uploadedAt: string;
+}
+
+export interface LessonAssignmentSubmission {
+  id: string;
+  assignmentId: string;
+  userId: string;
+  courseId: string;
+  lessonId: string;
+  versionNumber: number;
+  status: LessonAssignmentStatus | string;
+  responseText: string;
+  externalLinks: string[];
+  explanation: string;
+  assignmentSnapshot: LessonAssignmentSnapshot;
+  rubricScores: Record<string, number>;
+  scoreTotal: number | null;
+  scoreMax: number | null;
+  feedback: string;
+  reviewedBy?: string | null;
+  reviewerName?: string | null;
+  reviewedAt?: string | null;
+  decisionAt?: string | null;
+  submittedAt?: string | null;
+  idempotencyKey?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  files?: LessonAssignmentSubmissionFile[];
+}
+
+export interface LessonAccessResult {
+  allowed: boolean;
+  reason: string;
+  courseId: string | null;
+  blockingLessonId: string | null;
+  blockingLessonTitle: string | null;
+  blockingPhaseId: string | null;
+  blockingAssignmentIds: string[];
+  unapprovedCurrentAssignmentIds: string[];
+}
+
+export interface LessonAssignmentAdminItem extends LessonAssignmentSubmission {
+  assignmentTitle: string;
+  assignmentRequired: boolean;
+  learnerName: string;
+  learnerEmail: string;
+  courseTitle: string;
+  courseSlug: string;
+  phaseId: string;
+  phaseTitle: string;
+  phasePosition: number;
+  lessonTitle: string;
+  lessonPosition: number;
+}
+
+export interface LessonAssignmentDetailResult {
+  submission: LessonAssignmentAdminItem;
+  versions: LessonAssignmentSubmission[];
 }
 
 export interface RequiredSkillRef {
@@ -838,6 +963,8 @@ export interface PhaseProgressSummary {
   passedAssessmentsCount: number;
   challengesCount: number;
   approvedChallengesCount: number;
+  requiredLessonAssignmentsCount?: number;
+  approvedLessonAssignmentsCount?: number;
   totalLessonsMinutes: number;
   completedLessonsMinutes: number;
   progressPercent: number;
@@ -857,6 +984,8 @@ export interface CourseProgressSummary {
   phaseProgressById: Record<string, PhaseProgressSummary>;
   assessmentsCount: number;
   passedAssessmentsCount: number;
+  requiredLessonAssignmentsCount?: number;
+  approvedLessonAssignmentsCount?: number;
   challengesCount: number;
   submittedChallengesCount: number;
   approvedChallengesCount: number;
@@ -869,6 +998,7 @@ export interface CourseProgressSummary {
   lessonsOk: boolean;
   activitiesOk: boolean;
   assessmentsOk: boolean;
+  assignmentsOk?: boolean;
   challengesOk: boolean;
   practicalApproved: boolean;
   completionState: CourseCompletionState;
@@ -914,6 +1044,32 @@ export interface DashboardEnrolledCourse {
   progress: CourseProgressSummary;
 }
 
+export interface DashboardArchivedCourse {
+  id: string;
+  slug: string;
+  title: string;
+  skillTitle: string;
+  skillSlug: string;
+  difficulty?: string;
+  estimatedDurationWeeks?: number;
+  status: string;
+  completionState: string;
+  practicalApproved?: boolean;
+  completedAt?: string | null;
+  updatedAt?: string;
+  publicationStatus?: PublicationStatus | string;
+}
+
+export interface DashboardArchivedSkill {
+  skillId: string;
+  slug: string;
+  title: string;
+  category: string;
+  level: string;
+  updatedAt?: string;
+  publicationStatus?: PublicationStatus | string;
+}
+
 export interface DashboardData {
   learning: {
     activeCourses: number;
@@ -937,6 +1093,7 @@ export interface DashboardData {
     totalSubmissions: number;
   };
   enrolledCourses: DashboardEnrolledCourse[];
+  archivedCourses: DashboardArchivedCourse[];
   skillLevels: Array<{
     skillId: string;
     slug: string;
@@ -945,6 +1102,7 @@ export interface DashboardData {
     level: string;
     updatedAt?: string;
   }>;
+  archivedSkillLevels: DashboardArchivedSkill[];
   weeklyMinutes: DashboardWeeklyMinute[];
   hourlyDistribution: DashboardHourlyBucket[];
   recommendations: Opportunity[];

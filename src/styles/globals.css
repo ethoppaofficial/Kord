@@ -2690,6 +2690,214 @@ textarea {
   margin-top: 14px;
 }
 
+/* Lesson Assignments Workspace & Admin Grading/Authoring */
+.la-workspace {
+  margin-top: 28px;
+  padding-top: 22px;
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
 
+.la-workspace-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
 
+.la-assignment-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid var(--color-border-strong);
+}
 
+.la-assignment-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.la-instructions-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
+.la-guidance-note {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-blue-soft);
+  border: 1px solid var(--color-blue-border);
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.la-rubric-preview {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
+.la-rubric-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.la-rubric-breakdown-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  font-size: 13px;
+}
+
+.la-review-box {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-bg);
+}
+
+.la-review-box.is-approved {
+  background: var(--color-green-bg);
+  border-color: var(--color-green);
+}
+
+.la-review-box.is-revision {
+  background: var(--color-amber-bg);
+  border-color: var(--color-amber-border);
+}
+
+.la-feedback-text {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  margin-bottom: 10px;
+}
+
+.la-submitted-lock {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-blue-soft);
+  border: 1px solid var(--color-blue-border);
+}
+
+.la-readonly-text {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  font-size: 13.5px;
+  color: var(--color-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.la-editor-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-border-strong);
+}
+
+.la-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.la-file-chip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.la-inline-error {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-red-bg);
+  border: 1px solid var(--color-red-border);
+  color: var(--color-red);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.la-confirm-box {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-amber-bg);
+  border: 1px solid var(--color-amber-border);
+}
+
+.la-version-history {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
+.la-version-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.la-version-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.la-locked-guard {
+  border-color: var(--color-amber-border);
+}
+
+.drawer-lesson-link.is-locked,
+.divider-row.is-locked-row {
+  opacity: 0.78;
+}
+
+.la-admin-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.la-admin-rubric-row {
+  display: grid;
+  grid-template-columns: 1.2fr 1.6fr auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  .la-admin-rubric-row {
+    grid-template-columns: 1fr;
+  }
+}

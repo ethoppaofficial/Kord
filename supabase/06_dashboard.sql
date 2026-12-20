@@ -25,7 +25,9 @@ declare
   v_revision_subs integer := 0;
   v_total_subs integer := 0;
   v_skills jsonb := '[]'::jsonb;
+  v_archived_skills jsonb := '[]'::jsonb;
   v_enrolled_courses jsonb := '[]'::jsonb;
+  v_archived_courses jsonb := '[]'::jsonb;
   v_weekly_minutes jsonb := '[]'::jsonb;
   v_hourly_distribution jsonb := '[]'::jsonb;
 begin
@@ -100,6 +102,21 @@ begin
   join public.skills s on s.id = us.skill_id
   where us.user_id = v_uid
     and s.publication_status = 'published';
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'skillId', s.id,
+    'slug', s.slug,
+    'title', s.title,
+    'category', s.category,
+    'level', us.level,
+    'updatedAt', us.updated_at,
+    'publicationStatus', s.publication_status
+  ) order by us.updated_at desc), '[]'::jsonb)
+  into v_archived_skills
+  from public.user_skills us
+  join public.skills s on s.id = us.skill_id
+  where us.user_id = v_uid
+    and s.publication_status = 'archived';
 
   -- Enrolled published courses with live progress calculation
   with course_stats as (
@@ -181,6 +198,7 @@ begin
         from public.challenges ch
         where ch.course_id = c.id
           and ch.is_required = true
+          and coalesce(ch.publication_status, 'published') = 'published'
           and (ch.phase_id is null or exists (select 1 from public.phases p where p.id = ch.phase_id and p.publication_status = 'published'))
       )::int as req_challenges,
       (
@@ -189,10 +207,46 @@ begin
         join public.challenges ch on ch.id = s.challenge_id
         where ch.course_id = c.id
           and ch.is_required = true
+          and coalesce(ch.publication_status, 'published') = 'published'
           and (ch.phase_id is null or exists (select 1 from public.phases p where p.id = ch.phase_id and p.publication_status = 'published'))
           and s.user_id = v_uid
           and s.status = 'approved'
-      )::int as approved_challenges
+      )::int as approved_challenges,
+      (
+        select count(*)
+        from public.lesson_assignments la
+        join public.lessons l on l.id = la.lesson_id
+        join public.phases p on p.id = l.phase_id
+        where p.course_id = c.id
+          and p.publication_status = 'published'
+          and l.publication_status = 'published'
+          and la.publication_status = 'published'
+          and la.required = true
+          and not (
+            ce.completion_state in ('completed', 'completed_verified')
+            and ce.completed_at is not null
+            and ce.completed_at < la.created_at
+          )
+      )::int as req_lesson_assignments,
+      (
+        select count(distinct la.id)
+        from public.lesson_assignments la
+        join public.lessons l on l.id = la.lesson_id
+        join public.phases p on p.id = l.phase_id
+        join public.lesson_assignment_submissions s on s.assignment_id = la.id
+        where p.course_id = c.id
+          and p.publication_status = 'published'
+          and l.publication_status = 'published'
+          and la.publication_status = 'published'
+          and la.required = true
+          and s.user_id = v_uid
+          and s.status = 'approved'
+          and not (
+            ce.completion_state in ('completed', 'completed_verified')
+            and ce.completed_at is not null
+            and ce.completed_at < la.created_at
+          )
+      )::int as approved_lesson_assignments
     from public.course_enrollments ce
     join public.courses c on c.id = ce.course_id
     left join public.skills sk on sk.id = c.skill_id
@@ -219,14 +273,16 @@ begin
       'passedAssessmentsCount', cs.passed_quizzes,
       'challengesCount', cs.req_challenges,
       'approvedChallengesCount', cs.approved_challenges,
+      'requiredLessonAssignmentsCount', cs.req_lesson_assignments,
+      'approvedLessonAssignmentsCount', cs.approved_lesson_assignments,
       'practicalApproved', cs.practical_approved,
       'completionState', cs.completion_state,
       'isCompleted', (cs.status = 'completed' or cs.completion_state in ('completed', 'completed_verified')),
       'progressPercent', case
-        when (cs.req_lessons + cs.req_activities + cs.req_quizzes + cs.req_challenges) > 0 then
+        when (cs.req_lessons + cs.req_activities + cs.req_quizzes + cs.req_challenges + cs.req_lesson_assignments) > 0 then
           least(100, round(
-            ((cs.done_lessons + cs.done_activities + cs.passed_quizzes + cs.approved_challenges)::numeric
-              / (cs.req_lessons + cs.req_activities + cs.req_quizzes + cs.req_challenges)::numeric) * 100
+            ((cs.done_lessons + cs.done_activities + cs.passed_quizzes + cs.approved_challenges + cs.approved_lesson_assignments)::numeric
+              / (cs.req_lessons + cs.req_activities + cs.req_quizzes + cs.req_challenges + cs.req_lesson_assignments)::numeric) * 100
           )::int)
         else 0
       end,
@@ -235,6 +291,30 @@ begin
   ) order by cs.updated_at desc), '[]'::jsonb)
   into v_enrolled_courses
   from course_stats cs;
+
+  -- Preserved archived course history (read-only)
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', c.id,
+    'slug', c.slug,
+    'title', c.title,
+    'skillTitle', coalesce(sk.title, ''),
+    'skillSlug', coalesce(sk.slug, ''),
+    'difficulty', c.difficulty,
+    'estimatedDurationWeeks', c.estimated_duration_weeks,
+    'status', ce.status,
+    'completionState', coalesce(cc.completion_state, ce.completion_state, 'in_progress'),
+    'practicalApproved', coalesce(cc.practical_approved, false),
+    'completedAt', coalesce(cc.completed_at, ce.completed_at),
+    'updatedAt', ce.updated_at,
+    'publicationStatus', c.publication_status
+  ) order by ce.updated_at desc), '[]'::jsonb)
+  into v_archived_courses
+  from public.course_enrollments ce
+  join public.courses c on c.id = ce.course_id
+  left join public.skills sk on sk.id = c.skill_id
+  left join public.course_completions cc on cc.user_id = ce.user_id and cc.course_id = ce.course_id
+  where ce.user_id = v_uid
+    and c.publication_status = 'archived';
 
   -- Real 9-week study minutes series ending on the current ISO week
   with current_wk as (
@@ -328,7 +408,9 @@ begin
       'totalSubmissions', v_total_subs
     ),
     'enrolledCourses', v_enrolled_courses,
+    'archivedCourses', v_archived_courses,
     'skillLevels', v_skills,
+    'archivedSkillLevels', v_archived_skills,
     'weeklyMinutes', v_weekly_minutes,
     'hourlyDistribution', v_hourly_distribution
   );

@@ -303,7 +303,9 @@ test('LessonReader and CourseLessonPage render all 8 sections and withhold quiz 
   assert.match(pageView.html, /Practical application/);
   assert.match(pageView.html, /Worked Example: Diagnostic Check/);
   assert.match(pageView.html, /Summary and assessment/);
-  assert.match(pageView.html, /Check your understanding/);
+  assert.match(pageView.html, /Begin Lesson Assessment/);
+  assert.match(pageView.html, /\/courses\/editorial-reading-assessment-course\/assessments\//);
+  assert.ok(!pageView.html.includes('lesson-assessment-form'));
   assert.match(pageView.html, /Mark lesson complete/);
   assert.ok(!pageView.html.includes('The instructional lecture is the core learning experience.'));
   assert.ok(!pageView.html.includes('Clear prose anchors key concepts before learners practice.'));

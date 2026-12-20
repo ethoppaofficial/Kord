@@ -12,12 +12,13 @@ import { showToast } from '../../components/Toast.js';
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderCourseDetailsPage({ params, session, navigate, rerender }) {
+export async function renderCourseDetailsPage({ params, session, navigate, rerender, supabaseClient }) {
   const userId = session?.user?.id || '';
   const ctx = await resolveCourseHierarchy({
     courseSlug: params.slug,
     userId,
     requireEnrollment: false,
+    client: supabaseClient,
   });
 
   if (ctx.status !== 'ok') {
@@ -36,11 +37,17 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
     challenges,
     quizAttempts,
     submissions,
+    lessonLockById = {},
   } = ctx;
 
-  // Determine resume target (first incomplete lesson in explicit position order, or lesson 1)
+  // Determine resume target (first incomplete unlocked lesson in explicit position order, or lesson 1)
   const resumeEntry =
-    flattenedLessons.find((item) => !progressByLesson.get(item.lesson.id)?.completed) ||
+    flattenedLessons.find(
+      (item) =>
+        !progressByLesson.get(item.lesson.id)?.completed &&
+        !lessonLockById?.[item.lesson.id]?.locked
+    ) ||
+    flattenedLessons.find((item) => !lessonLockById?.[item.lesson.id]?.locked) ||
     flattenedLessons[0] ||
     null;
 
@@ -75,6 +82,7 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
               assessments,
               challenges,
               courseProgress,
+              lessonLockById,
             })
           : ''
       }
@@ -149,8 +157,8 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
               <div class="kpi-value mono-num" style="font-size:1.25rem;">${courseProgress.completedLessonsCount + courseProgress.completedActivitiesCount}/${courseProgress.requiredLessonsCount + courseProgress.requiredActivitiesCount}</div>
             </div>
             <div class="kpi-box" style="padding:12px 14px;">
-              <div class="kpi-label">Checks &amp; capstone</div>
-              <div class="kpi-value mono-num" style="font-size:1.25rem;">${courseProgress.passedAssessmentsCount + courseProgress.approvedChallengesCount}/${courseProgress.assessmentsCount + courseProgress.challengesCount}</div>
+              <div class="kpi-label">Checks, assignments &amp; capstone</div>
+              <div class="kpi-value mono-num" style="font-size:1.25rem;">${courseProgress.passedAssessmentsCount + (courseProgress.approvedLessonAssignmentsCount || 0) + courseProgress.approvedChallengesCount}/${courseProgress.assessmentsCount + (courseProgress.requiredLessonAssignmentsCount || 0) + courseProgress.challengesCount}</div>
             </div>
             <div class="kpi-box" style="padding:12px 14px;">
               <div class="kpi-label">Pace &amp; projection</div>
@@ -209,6 +217,7 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
                               <span class="mono-num">${phase.estHours || 2} hrs</span>
                               <span class="meta-sep" aria-hidden="true">·</span>
                               <span class="mono-num">${lessons.length} ${lessons.length === 1 ? 'lesson' : 'lessons'}</span>
+                              ${(pp?.requiredLessonAssignmentsCount || 0) > 0 ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${pp?.approvedLessonAssignmentsCount || 0}/${pp?.requiredLessonAssignmentsCount || 0} assignments</span>` : ''}
                               ${activitiesCount > 0 ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${activitiesCount} ${activitiesCount === 1 ? 'activity' : 'activities'}</span>` : ''}
                               ${phaseAssCount > 0 ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${phaseAssCount} assessment</span>` : ''}
                               ${phaseChalCount > 0 ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${phaseChalCount} challenge</span>` : ''}
@@ -334,7 +343,7 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
               <h2 style="font-size:1.05rem;">Final Course Assessment &amp; Capstone</h2>
               ${courseLevelAssessments
                 .map((q) => {
-                  const qCount = Number(q.questionCount || q.questions?.length || 50);
+                  const qCount = Number(q.questionCount ?? q.questions?.length ?? 50);
                   const secs = computeAssessmentDurationSeconds(qCount, q.secondsPerQuestion || 20);
                   const attemptsForQ = quizAttempts.filter((att) => att.quizId === q.id);
                   const latest = attemptsForQ[0] || null;
@@ -389,7 +398,7 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
         btn.disabled = true;
         btn.textContent = 'Enrolling…';
         try {
-          await enrollInCourse(userId, course.id);
+          await enrollInCourse(userId, course.id, supabaseClient);
           showToast(`Enrolled in ${course.title}!`, 'success');
           rerender({ silent: true });
         } catch (err) {
@@ -417,7 +426,7 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
         if (!enrollment) return;
         const nextStatus = enrollment.status === 'paused' ? 'active' : 'paused';
         try {
-          await setCourseEnrollmentStatus(userId, course.id, nextStatus);
+          await setCourseEnrollmentStatus(userId, course.id, nextStatus, supabaseClient);
           showToast(nextStatus === 'paused' ? 'Course paused.' : 'Course resumed.', 'success');
           rerender({ silent: true });
         } catch (err) {

@@ -17,3 +17,7 @@ export function runSessionCleanup() {
     }
   }
 }
+
+export function clearSessionCleanupCallbacks() {
+  cleanupHandlers.clear();
+}

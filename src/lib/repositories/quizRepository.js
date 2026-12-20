@@ -33,30 +33,50 @@ export async function listAssessmentsForCourse(courseId, clientOverride = supaba
 }
 
 /**
- * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | {
+ *   includeDrafts?: boolean;
+ *   includeArchived?: boolean;
+ *   client?: import('../../types/kord.d.ts').AppSupabaseClient | null;
+ * } | null} [optsOrClient]
  */
-export async function listAllQuizzes(clientOverride = supabase) {
-  const client = requireSupabaseClient(clientOverride);
+export async function listAllQuizzes(optsOrClient = supabase) {
+  const isOptions =
+    optsOrClient &&
+    typeof optsOrClient === 'object' &&
+    !('from' in optsOrClient) &&
+    optsOrClient !== supabase;
+  const includeDrafts = isOptions ? Boolean(/** @type {any} */ (optsOrClient).includeDrafts) : false;
+  const includeArchived = isOptions ? Boolean(/** @type {any} */ (optsOrClient).includeArchived) : false;
+  const client = requireSupabaseClient(
+    isOptions ? /** @type {any} */ (optsOrClient).client ?? supabase : optsOrClient
+  );
   const { data, error } = await client
     .from('quizzes')
     .select(
       'id, skill_id, course_id, phase_id, lesson_id, quiz_type, title, description, pass_percent, time_limit_minutes, publication_status, max_attempts'
     );
   if (error) throw error;
-  return (data || []).map((q) => ({
-    id: q.id,
-    skillId: q.skill_id,
-    courseId: q.course_id,
-    phaseId: q.phase_id,
-    lessonId: q.lesson_id,
-    quizType: q.quiz_type,
-    title: q.title,
-    description: q.description,
-    passPercent: q.pass_percent ?? null,
-    timeLimitMinutes: q.time_limit_minutes,
-    publicationStatus: q.publication_status || 'published',
-    maxAttempts: q.max_attempts,
-  }));
+  return (data || [])
+    .map((q) => ({
+      id: q.id,
+      skillId: q.skill_id,
+      courseId: q.course_id,
+      phaseId: q.phase_id,
+      lessonId: q.lesson_id,
+      quizType: q.quiz_type,
+      title: q.title,
+      description: q.description,
+      passPercent: q.pass_percent ?? null,
+      timeLimitMinutes: q.time_limit_minutes,
+      publicationStatus: q.publication_status || 'published',
+      maxAttempts: q.max_attempts,
+    }))
+    .filter(
+      (q) =>
+        q.publicationStatus === 'published' ||
+        (includeDrafts && q.publicationStatus === 'draft') ||
+        (includeArchived && q.publicationStatus === 'archived')
+    );
 }
 
 /** @param {Record<string, any>} a */
@@ -291,7 +311,7 @@ export async function submitQuiz(
         p_session_id: sessionId || null,
         p_submission_mode: submissionMode || 'manual',
       });
-      if (error) throw error;
+      if (error) throw new Error(error.message);
       return data;
     },
     { cacheResult: false }
@@ -302,10 +322,23 @@ export async function submitQuiz(
 // Protected Admin Assessment & Grading APIs
 // =========================================================================
 /**
- * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | {
+ *   includeDrafts?: boolean;
+ *   includeArchived?: boolean;
+ *   client?: import('../../types/kord.d.ts').AppSupabaseClient | null;
+ * } | null} [optsOrClient]
  */
-export async function adminListAllQuizzes(clientOverride = supabase) {
-  const client = requireSupabaseClient(clientOverride);
+export async function adminListAllQuizzes(optsOrClient = supabase) {
+  const isOptions =
+    optsOrClient &&
+    typeof optsOrClient === 'object' &&
+    !('from' in optsOrClient) &&
+    optsOrClient !== supabase;
+  const includeDrafts = isOptions ? /** @type {any} */ (optsOrClient).includeDrafts !== false : true;
+  const includeArchived = isOptions ? Boolean(/** @type {any} */ (optsOrClient).includeArchived) : false;
+  const client = requireSupabaseClient(
+    isOptions ? /** @type {any} */ (optsOrClient).client ?? supabase : optsOrClient
+  );
   const { data, error } = await client
     .from('quizzes')
     .select(
@@ -313,30 +346,37 @@ export async function adminListAllQuizzes(clientOverride = supabase) {
     )
     .order('title');
   if (error) throw error;
-  return (data || []).map((q) => {
-    const skillRel = Array.isArray(q.skills) ? q.skills[0] || null : q.skills || null;
-    const courseRel = Array.isArray(q.courses) ? q.courses[0] || null : q.courses || null;
-    return {
-      id: q.id,
-      skillId: q.skill_id,
-      courseId: q.course_id,
-      phaseId: q.phase_id,
-      lessonId: q.lesson_id,
-      quizType: q.quiz_type,
-      title: q.title,
-      description: q.description,
-      passPercent: q.pass_percent ?? null,
-      timeLimitMinutes: q.time_limit_minutes,
-      questionCount: q.question_count ?? null,
-      secondsPerQuestion: q.seconds_per_question ?? 20,
-      publicationStatus: q.publication_status || 'published',
-      maxAttempts: q.max_attempts,
-      shuffleQuestions: Boolean(q.shuffle_questions),
-      requiresManualReview: Boolean(q.requires_manual_review),
-      skillTitle: skillRel?.title || 'Skill',
-      courseTitle: courseRel?.title || '',
-    };
-  });
+  return (data || [])
+    .map((q) => {
+      const skillRel = Array.isArray(q.skills) ? q.skills[0] || null : q.skills || null;
+      const courseRel = Array.isArray(q.courses) ? q.courses[0] || null : q.courses || null;
+      return {
+        id: q.id,
+        skillId: q.skill_id,
+        courseId: q.course_id,
+        phaseId: q.phase_id,
+        lessonId: q.lesson_id,
+        quizType: q.quiz_type,
+        title: q.title,
+        description: q.description,
+        passPercent: q.pass_percent ?? null,
+        timeLimitMinutes: q.time_limit_minutes,
+        questionCount: q.question_count ?? null,
+        secondsPerQuestion: q.seconds_per_question ?? 20,
+        publicationStatus: q.publication_status || 'published',
+        maxAttempts: q.max_attempts,
+        shuffleQuestions: Boolean(q.shuffle_questions),
+        requiresManualReview: Boolean(q.requires_manual_review),
+        skillTitle: skillRel?.title || 'Skill',
+        courseTitle: courseRel?.title || '',
+      };
+    })
+    .filter(
+      (q) =>
+        q.publicationStatus === 'published' ||
+        (includeDrafts && q.publicationStatus === 'draft') ||
+        (includeArchived && q.publicationStatus === 'archived')
+    );
 }
 
 /**

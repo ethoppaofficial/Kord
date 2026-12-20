@@ -6,6 +6,7 @@ import {
   submitQuiz,
 } from '../../lib/repositories/quizRepository.js';
 import { resolveCourseHierarchy, renderHierarchyGuard } from '../../lib/courseNavigation.js';
+import { canAccessLesson } from '../../lib/repositories/lessonAssignmentRepository.js';
 import {
   isManualQuestionType,
   isAnswerProvided,
@@ -226,7 +227,7 @@ function renderQuestionInput(q, idx, res, quizId, draftValue, optionOrder = null
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderQuizPage({ params, session, navigate, rerender }) {
+export async function renderQuizPage({ params, session, navigate, rerender, supabaseClient }) {
   const targetQuizId = params.assessmentId || params.quizId;
   const userId = session?.user?.id || '';
 
@@ -237,6 +238,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
       courseSlug: params.slug,
       userId,
       requireEnrollment: true,
+      client: supabaseClient,
     });
     if (courseCtx.status !== 'ok') {
       return (
@@ -250,7 +252,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
     }
   }
 
-  const quiz = await getQuizForLearner(targetQuizId, { userId });
+  const quiz = await getQuizForLearner(targetQuizId, { userId, client: supabaseClient });
   if (!quiz || (courseCtx?.status === 'ok' && quiz.courseId !== courseCtx.course.id)) {
     return {
       html: renderErrorState({
@@ -268,8 +270,9 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
       courseSlug: quiz.course.slug,
       userId,
       requireEnrollment: true,
+      client: supabaseClient,
     });
-    if (courseCtx.status === 'enrollment_required') {
+    if (courseCtx.status !== 'ok') {
       return (
         renderHierarchyGuard({
           ctx: courseCtx,
@@ -281,7 +284,28 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
     }
   }
 
-  const attempts = await getQuizAttempts(userId, quiz.id);
+  if (quiz.lessonId && userId) {
+    const access = await canAccessLesson(quiz.lessonId, supabaseClient);
+    if (!access.allowed) {
+      return (
+        renderHierarchyGuard({
+          ctx: {
+            status: 'lesson_locked',
+            course: courseCtx?.status === 'ok' ? courseCtx.course : quiz.course,
+            blockingLessonId: access.blockingLessonId,
+            blockingLessonTitle: access.blockingLessonTitle,
+            blockingPhaseId: access.blockingPhaseId,
+            blockingAssignmentIds: access.blockingAssignmentIds || [],
+            reason: access.reason,
+          },
+          userId,
+          navigate,
+        }) || { html: '', bind() {} }
+      );
+    }
+  }
+
+  const attempts = await getQuizAttempts(userId, quiz.id, supabaseClient);
   const completedView = lastResultByQuiz[quiz.id] || null;
   const latestResult = completedView?.result || null;
 
@@ -311,6 +335,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
       quizSession = await startQuizSession(userId, quiz.id, {
         restartExpired: shouldRestart,
         forceNew: shouldForceNew,
+        client: supabaseClient,
       });
     } catch (err) {
       sessionLoadError = err instanceof Error ? err.message : 'Unable to start assessment session.';
@@ -319,12 +344,15 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
 
   if (sessionLoadError && !latestResult) {
     return {
-      html: renderErrorState({
-        title: 'Assessment unavailable',
-        message: sessionLoadError,
-        backHref: backPath,
-        backLabel: 'Return to course',
-      }),
+      html: `
+        ${renderErrorState({
+          title: 'Assessment unavailable',
+          message: sessionLoadError,
+        })}
+        <div style="margin-top:12px; text-align:center;">
+          <a href="${escapeHtml(backPath)}" data-link class="btn btn-secondary btn-sm">Return to course</a>
+        </div>
+      `,
       bind() {},
     };
   }
@@ -392,6 +420,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
               challenges: courseCtx.challenges,
               activePhaseId: quiz.phaseId,
               courseProgress: courseCtx.courseProgress,
+              lessonLockById: courseCtx.lessonLockById,
             })}
           `
           : `
@@ -540,7 +569,8 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
             ${displayQuestions
               .map((q, idx) => {
                 const res = latestResult?.results?.find((r) => r.questionId === q.id);
-                const optOrder = q.optionOrder || optionOrdersMap[q.id] || null;
+                const typedQ = /** @type {import('../../types/kord.d.ts').QuizQuestion} */ (q);
+                const optOrder = typedQ.optionOrder || optionOrdersMap[q.id] || null;
                 return renderQuestionInput(q, idx, res, quiz.id, draftAnswers[q.id], optOrder);
               })
               .join('')}
@@ -688,7 +718,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
         const { answersMap } = collectAnswers();
         if (draftSaveTimer !== undefined) window.clearTimeout(draftSaveTimer);
         draftSaveTimer = window.setTimeout(() => {
-          saveQuizDraftAnswers(quizSession.sessionId || '', answersMap).catch(() => {});
+          saveQuizDraftAnswers(quizSession.sessionId || '', answersMap, supabaseClient).catch(() => {});
         }, 200);
       };
 
@@ -722,7 +752,7 @@ export async function renderQuizPage({ params, session, navigate, rerender }) {
             quizSession?.sessionId || attempts.length + 1,
             mode
           );
-          const graded = await submitQuiz(userId, quiz.id, answersMap, attemptKey, undefined, {
+          const graded = await submitQuiz(userId, quiz.id, answersMap, attemptKey, supabaseClient, {
             sessionId: quizSession?.sessionId || null,
             submissionMode: mode,
           });

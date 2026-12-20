@@ -23,7 +23,7 @@ function collectFiles(dir, extFilter) {
   return out;
 }
 
-test('Ordered Supabase migrations 000001-000015 exist and stay non-destructive', () => {
+test('Ordered Supabase migrations 000001-000017 exist and stay non-destructive', () => {
   const files = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
   assert.deepEqual(files, [
     '20261121000001_extensions_and_schema.sql',
@@ -41,6 +41,8 @@ test('Ordered Supabase migrations 000001-000015 exist and stay non-destructive',
     '20261125000013_privilege_and_rls_trigger_hardening.sql',
     '20261127000014_content_import_export_recovery.sql',
     '20261129000015_assessment_schema_alignment.sql',
+    '20261130000016_lesson_assignments.sql',
+    '20261207000017_curriculum_reset_archive.sql',
   ]);
 
   for (const file of files) {
@@ -186,7 +188,9 @@ test('Standalone SQL files and Supabase CLI configuration stay synchronized with
   const s2 = fs.readFileSync(path.join(SUPABASE_DIR, '02_security.sql'), 'utf8');
   const s3 = fs.readFileSync(path.join(SUPABASE_DIR, '03_functions.sql'), 'utf8');
   const s4 = fs.readFileSync(path.join(SUPABASE_DIR, '04_storage.sql'), 'utf8');
+  const s5 = fs.readFileSync(path.join(SUPABASE_DIR, '05_seed.sql'), 'utf8');
   const s6 = fs.readFileSync(path.join(SUPABASE_DIR, '06_dashboard.sql'), 'utf8');
+  const m17 = fs.readFileSync(path.join(MIGRATIONS_DIR, '20261207000017_curriculum_reset_archive.sql'), 'utf8');
 
   assert.doesNotMatch(s2, /grant\s+insert\s*,\s*update\s*,\s*delete\s+on\s+public\.questions\s+to\s+authenticated/i);
   assert.match(
@@ -206,10 +210,17 @@ test('Standalone SQL files and Supabase CLI configuration stay synchronized with
   assert.match(s3, /admin_restore_course_snapshot/);
   assert.match(s3, /admin_log_content_import_event/);
   assert.match(s4, /left\(name,\s*1\)\s*<>\s*'\/'/i);
+  assert.doesNotMatch(s5, /frontend-development-foundations/);
+  assert.match(s5, /legacy_curriculum_seed_backup_20261206\.sql/);
   assert.match(s6, /enrolledCourses/);
+  assert.match(s6, /archivedCourses/);
+  assert.match(s6, /archivedSkillLevels/);
   assert.match(s6, /weeklyMinutes/);
   assert.match(s6, /hourlyDistribution/);
   assert.match(s6, /averageScore/);
+  assert.match(m17, /create schema if not exists legacy_backup/i);
+  assert.match(m17, /archivedCourses/);
+  assert.match(m17, /archivedSkillLevels/);
 });
 
 test('Frontend codebase contains zero service_role keys, unparenthesized CASE-in-IF traps, or direct internal progression RPC calls', () => {

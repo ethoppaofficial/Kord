@@ -79,6 +79,13 @@ using (
         from public.submissions s
         where s.file_path = storage.objects.name
       )
+      and not exists (
+        select 1
+        from public.lesson_assignment_submission_files f
+        join public.lesson_assignment_submissions s on s.id = f.submission_id
+        where f.storage_path = storage.objects.name
+          and s.status <> 'draft'
+      )
     )
   )
 );

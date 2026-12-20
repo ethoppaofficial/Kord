@@ -2,6 +2,7 @@ import {
   listSkills,
   listAllCourses,
   listAllChallenges,
+  listArchivedLearnerHistory,
 } from '../../lib/repositories/contentRepository.js';
 import {
   getCourseEnrollments,
@@ -41,6 +42,7 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
     quizAttempts,
     submissions,
     userSkills,
+    archivedHistory,
   ] = await Promise.all([
     listSkills({ client: supabaseClient }),
     listAllCourses({ includeDrafts: false, client: supabaseClient }),
@@ -52,6 +54,7 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
     getUserAllQuizAttempts(userId, supabaseClient),
     getUserSubmissions(userId, null, supabaseClient),
     getUserSkills(userId, supabaseClient),
+    listArchivedLearnerHistory(userId, supabaseClient),
   ]);
 
   /** @type {Record<string, import('../../types/kord.d.ts').CourseProgressSummary>} */
@@ -70,7 +73,12 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
     });
   });
 
-  const userSkillById = new Map(userSkills.map((us) => [us.skillId, us]));
+  const activeCourseIds = new Set(allCourses.map((c) => c.id));
+  const activeSkillIds = new Set(skills.map((s) => s.id));
+  const activeEnrollments = enrollments.filter((e) => activeCourseIds.has(e.courseId));
+  const activeUserSkills = userSkills.filter((us) => activeSkillIds.has(us.skillId));
+
+  const userSkillById = new Map(activeUserSkills.map((us) => [us.skillId, us]));
   const undeclaredSkills = skills.filter((s) => !userSkillById.has(s.id));
 
   return {
@@ -99,12 +107,12 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
 
       <!-- Active Course Enrollments -->
       <section style="margin-bottom:28px;">
-        <h2 class="section-heading">Enrolled courses (${enrollments.length})</h2>
+        <h2 class="section-heading">Enrolled courses (${activeEnrollments.length})</h2>
         ${
-          enrollments.length > 0
+          activeEnrollments.length > 0
             ? `
           <div class="lab-grid-2">
-            ${enrollments
+            ${activeEnrollments
               .map((enr) => {
                 const course = allCourses.find((c) => c.id === enr.courseId);
                 if (!course) return '';
@@ -162,12 +170,12 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
 
       <div class="lab-split">
         <section>
-          <h2 class="section-heading">Your tracked skills (${userSkills.length})</h2>
+          <h2 class="section-heading">Your tracked skills (${activeUserSkills.length})</h2>
           ${
-            userSkills.length > 0
+            activeUserSkills.length > 0
               ? `
             <div style="display:flex; flex-direction:column; gap:14px;">
-              ${userSkills
+              ${activeUserSkills
                 .map((us) => {
                   const skill = skills.find((s) => s.id === us.skillId);
                   if (!skill) return '';
@@ -242,10 +250,86 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
               <button type="submit" class="btn btn-primary">Declare skill</button>
             </form>
           `
-              : '<p style="font-size:13px; color:var(--color-green); font-weight:600;">All catalog skills are already in your profile.</p>'
+              : skills.length === 0
+                ? '<p style="font-size:13px; color:var(--color-text-muted);">No published skills are available in the catalog yet.</p>'
+                : '<p style="font-size:13px; color:var(--color-green); font-weight:600;">All catalog skills are already in your profile.</p>'
           }
         </aside>
       </div>
+
+      ${
+        (archivedHistory.archivedCourses || []).length > 0 || (archivedHistory.archivedSkillLevels || []).length > 0
+          ? `
+        <section class="card" aria-labelledby="archived-history-heading" style="margin-top:28px;">
+          <h2 id="archived-history-heading" class="section-heading" style="margin-bottom:6px;">Archived Learning History</h2>
+          <p style="font-size:13px; color:var(--color-text-muted); margin-bottom:16px;">
+            Historical course enrollments, completions, and skill levels from retired curriculum remain preserved here read-only.
+          </p>
+          <div class="lab-grid-2">
+            ${
+              (archivedHistory.archivedCourses || []).length > 0
+                ? `
+              <div>
+                <h3 style="font-size:14px; margin:0 0 8px;">Legacy Courses (${archivedHistory.archivedCourses.length})</h3>
+                <div class="divider-list">
+                  ${archivedHistory.archivedCourses
+                    .map(
+                      (c) => `
+                    <div class="divider-row">
+                      <div>
+                        <div style="font-weight:600; color:var(--color-navy);">${escapeHtml(c.title)}</div>
+                        <div style="font-size:12px; color:var(--color-text-muted);">
+                          ${escapeHtml(c.skillTitle || 'Legacy Skill')} · ${escapeHtml(c.difficulty)}
+                          ${c.completedAt ? ` · Completed ${formatDate(c.completedAt)}` : ''}
+                        </div>
+                      </div>
+                      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                        ${renderStatusBadge(c.completionState || c.status)}
+                        ${renderStatusBadge('archived')}
+                      </div>
+                    </div>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `
+                : ''
+            }
+            ${
+              (archivedHistory.archivedSkillLevels || []).length > 0
+                ? `
+              <div>
+                <h3 style="font-size:14px; margin:0 0 8px;">Legacy Skill Records (${archivedHistory.archivedSkillLevels.length})</h3>
+                <div class="divider-list">
+                  ${archivedHistory.archivedSkillLevels
+                    .map(
+                      (s) => `
+                    <div class="divider-row">
+                      <div>
+                        <div style="font-weight:600; color:var(--color-navy);">${escapeHtml(s.title)}</div>
+                        <div style="font-size:12px; color:var(--color-text-muted);">
+                          ${escapeHtml(s.category || 'Legacy Competency')} · Updated ${formatDate(s.updatedAt)}
+                        </div>
+                      </div>
+                      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                        ${renderStatusBadge(s.level)}
+                        ${renderStatusBadge('archived')}
+                      </div>
+                    </div>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `
+                : ''
+            }
+          </div>
+        </section>
+      `
+          : ''
+      }
     `,
     /** @param {HTMLElement} root */
     bind(root) {

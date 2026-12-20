@@ -31,17 +31,28 @@ Run migrations strictly in timestamp order inside `supabase/migrations/`:
     - Adds complete foreign-key indexes across all schema tables.
 12. `20261123000012_complete_99_skill_pathways.sql` — Complete 99-skill pathway expansion:
     - Upserts all 7 categories, 99 skills (`roadmap_status = 'full'`), 63 published domain & flagship courses, `course_skills` associations (every skill covered by >= 1 published course), 386 phases, 772 lessons, lesson resources, 386 activities, 127 assessments + 576 questions, and 63 capstone challenges.
+13. `20261125000013_privilege_and_rls_trigger_hardening.sql` — Additional RLS and trigger hardening.
+14. `20261127000014_content_import_export_recovery.sql` — Course snapshot versioning (`course_versions`) and atomic course content import/restore RPCs (`content_imports`).
+15. `20261129000015_assessment_schema_alignment.sql` — Richer assessment question formats (`multiple_choice`, `multiple_select`, `true_false`, `fill_blank`, `short_answer`, `scenario`, `case_study`, `ordering`, `practical_submission`, `long_form`), manual grading workflows, and question `publication_status`.
+16. `20261130000016_lesson_assignments.sql` — Lesson-level practical assignments (`lesson_assignments`), versioned immutable submissions (`lesson_assignment_submissions`), private submission file attachments, sequential progression gating (`can_access_lesson`), and instructor assignment review RPCs.
+17. `20261207000017_curriculum_reset_archive.sql` — Non-destructive curriculum reset & archival backup:
+    - Snapshots all legacy curriculum tables and pre-reset learner enrollment/completion/skill baselines into the private `legacy_backup` schema (revoked from `public`, `anon`, and `authenticated`).
+    - Extends `skills.publication_status` and adds `challenges.publication_status` to support `'archived'`.
+    - Freezes progression recomputation for archived courses/skills so learner completions, progress, submissions, attempts, and earned skill levels are preserved intact.
+    - Scopes RLS policies so public/catalog discovery excludes archived content while authenticated learners retain read access to their own historical archived records.
+    - Retires all legacy curriculum rows in top-down dependency order (`publication_status = 'archived'`) without deleting any records or modifying categories, opportunities, or audit logs.
+    - Full SQL seed backup preserved in `supabase/backups/legacy_curriculum_seed_backup_20261206.sql`.
 
 ## Synchronized Standalone SQL Files
 
 If bootstrapping outside Supabase CLI migrations, execute in this exact order:
 
-1. `01_schema.sql` (synchronized with `000001`–`000002` + `000011`)
-2. `02_security.sql` (synchronized with `000003`–`000004` + `000010`–`000011`)
-3. `03_functions.sql` (synchronized with `000005`–`000006` + `000010`–`000011`)
+1. `01_schema.sql` (synchronized with `000001`–`000002`, `000011`, `000014`–`000017`)
+2. `02_security.sql` (synchronized with `000003`–`000004`, `000010`–`000011`, `000013`–`000017`)
+3. `03_functions.sql` (synchronized with `000005`–`000006`, `000010`–`000011`, `000014`–`000017`)
 4. `04_storage.sql` (synchronized with `000007` + `000010`)
-5. `05_seed.sql` (synchronized with `000009` + `000012`)
-6. `06_dashboard.sql` (synchronized with `000008` + `000010`–`000011`)
+5. `05_seed.sql` (clean structural seed containing only the 7 categories; full legacy curriculum seed backed up in `supabase/backups/legacy_curriculum_seed_backup_20261206.sql`)
+6. `06_dashboard.sql` (synchronized with `000008`, `000010`–`000011`, `000016`–`000017`)
 
 ## Secure First-Administrator Provisioning
 

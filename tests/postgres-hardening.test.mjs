@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   createSupabasePglite,
   applyAllMigrations,
+  applyMigrationsUpTo,
   applyStandaloneSql,
   asActor,
   createAuthUser,
@@ -12,12 +15,165 @@ import {
 /** @typedef {import('./helpers/pgliteDb.mjs').PGliteInstance} PGliteInstance */
 
 const SEEDED_FRONTEND_COURSE_SLUG = 'frontend-development-foundations';
-const SEEDED_GRAPHICS_COURSE_SLUG = 'graphic-design-foundations';
+const FIXTURE_FRONTEND_COURSE_SLUG = 'post-reset-frontend-foundations';
+const FIXTURE_GRAPHICS_COURSE_SLUG = 'post-reset-graphics-foundations';
 
 async function setupMigratedDb() {
   const db = await createSupabasePglite();
   await applyAllMigrations(db);
   return db;
+}
+
+/**
+ * Seeds a clean published post-reset fixture catalog (2 skills, 2 courses, 2+ lessons, activity, quiz, capstone challenge)
+ * so progression, RLS, quiz, challenge, dashboard, and bulk-import tests exercise the latest 000017 schema & functions.
+ * @param {PGliteInstance} db
+ */
+async function seedPublishedCatalogForTests(db) {
+  const cats = (await db.query(`select id, name from public.categories order by name asc limit 2`)).rows;
+  const cat1 = cats[0];
+  const cat2 = cats[1] || cats[0];
+
+  const skill1 = (
+    await db.query(
+      `insert into public.skills (category_id, category, slug, title, level, summary, publication_status)
+       values ($1::uuid, $2, 'post-reset-frontend-skill', 'Frontend Development', 'Beginner', 'Build accessible semantic interfaces.', 'published')
+       returning id`,
+      [cat1.id, cat1.name]
+    )
+  ).rows[0];
+  const course1 = (
+    await db.query(
+      `insert into public.courses (
+         skill_id, slug, title, description, difficulty, publication_status, outcomes, completion_rules
+       )
+       values (
+         $1::uuid, $2, 'Post-Reset Frontend Foundations', 'Structured frontend course.', 'Beginner', 'draft',
+         '["Build semantic HTML","Apply responsive layouts"]'::jsonb,
+         '{"requireAllRequiredLessons":true,"requireAllActivities":true,"requireAllAssessments":true,"requireChallengeSubmission":true,"requireChallengeApproval":true}'::jsonb
+       )
+       returning id, skill_id, slug, title, version`,
+      [skill1.id, FIXTURE_FRONTEND_COURSE_SLUG]
+    )
+  ).rows[0];
+  await db.query(
+    `insert into public.course_skills (course_id, skill_id, is_primary) values ($1::uuid, $2::uuid, true)`,
+    [course1.id, skill1.id]
+  );
+  const phase1 = (
+    await db.query(
+      `insert into public.phases (course_id, position, title, summary, publication_status)
+       values ($1::uuid, 1, 'Phase 1: Core Markup', 'Semantic structure and CSS layout', 'published')
+       returning id, title, position`,
+      [course1.id]
+    )
+  ).rows[0];
+  const l1 = (
+    await db.query(
+      `insert into public.lessons (phase_id, position, title, introduction, summary, publication_status, is_required, est_minutes, blocks)
+       values ($1::uuid, 1, 'Semantic HTML Landmarks', 'Intro 1', 'Summary 1', 'published', true, 20,
+         '[{"id":"b1","type":"paragraph","text":"Semantic landmarks clarify document outline for assistive tools."}]'::jsonb)
+       returning id, title, position, publication_status`,
+      [phase1.id]
+    )
+  ).rows[0];
+  const l2 = (
+    await db.query(
+      `insert into public.lessons (phase_id, position, title, introduction, summary, publication_status, is_required, est_minutes, blocks)
+       values ($1::uuid, 2, 'Responsive CSS Grid', 'Intro 2', 'Summary 2', 'published', true, 25,
+         '[{"id":"b2","type":"paragraph","text":"CSS Grid creates responsive multi-column tracks."}]'::jsonb)
+       returning id, title, position, publication_status`,
+      [phase1.id]
+    )
+  ).rows[0];
+  await db.query(
+    `insert into public.lesson_resources (lesson_id, title, url, resource_type)
+     values ($1::uuid, 'HTML Reference', 'https://developer.mozilla.org/en-US/docs/Web/HTML', 'Documentation')`,
+    [l1.id]
+  );
+  const act1 = (
+    await db.query(
+      `insert into public.activities (phase_id, position, title, description, instructions, expected_output, is_required)
+       values ($1::uuid, 1, 'Audit Landmark Tree', 'Review document semantics.', 'Inspect landmark structure.', 'Summarize landmarks found.', true)
+       returning id`,
+      [phase1.id]
+    )
+  ).rows[0];
+  const quiz1 = (
+    await db.query(
+      `insert into public.quizzes (course_id, phase_id, skill_id, quiz_type, title, description, publication_status, pass_percent, max_attempts)
+       values ($1::uuid, $2::uuid, $3::uuid, 'phase', 'Phase 1 Check', 'Core markup quiz', 'published', 60, 5)
+       returning id`,
+      [course1.id, phase1.id, skill1.id]
+    )
+  ).rows[0];
+  await db.query(
+    `insert into public.questions (quiz_id, position, question_type, difficulty, marks, prompt, options, correct_index, answer_config, explanation, publication_status)
+     values
+       ($1::uuid, 1, 'multiple_choice', 'easy', 1, 'Which tag defines main content?', '["<div>","<main>","<span>"]'::jsonb, 1, '{}'::jsonb, '<main> marks primary content.', 'published'),
+       ($1::uuid, 2, 'multiple_select', 'easy', 1, 'Select semantic landmarks.', '["<header>","<b>","<nav>"]'::jsonb, 0, '{"correctIndices":[0,2]}'::jsonb, 'Header and nav are landmarks.', 'published')`,
+    [quiz1.id]
+  );
+  const challenge1 = (
+    await db.query(
+      `insert into public.challenges (
+         course_id, phase_id, skill_id, title, brief, instructions, max_score, passing_score,
+         allowed_evidence_types, allowed_mime_types, max_file_size_mb, rubric, publication_status
+       )
+       values (
+         $1::uuid, $2::uuid, $3::uuid, 'Accessible Landing Build', 'Build a semantic responsive page.',
+         'Submit live demo URL.', 20, 12,
+         '["project_url","repo_url","screenshot"]'::jsonb, '["image/png","application/pdf"]'::jsonb, 5,
+         '[{"id":"r1","label":"Semantic HTML","maxPoints":10,"weightPercent":50},{"id":"r2","label":"Responsive Grid","maxPoints":10,"weightPercent":50}]'::jsonb,
+         'published'
+       )
+       returning id, rubric`,
+      [course1.id, phase1.id, skill1.id]
+    )
+  ).rows[0];
+  await db.query(`update public.courses set publication_status = 'published' where id = $1::uuid`, [course1.id]);
+
+  const skill2 = (
+    await db.query(
+      `insert into public.skills (category_id, category, slug, title, level, summary, publication_status)
+       values ($1::uuid, $2, 'post-reset-graphics-skill', 'Graphic Design', 'Beginner', 'Visual hierarchy and layout.', 'published')
+       returning id`,
+      [cat2.id, cat2.name]
+    )
+  ).rows[0];
+  const course2 = (
+    await db.query(
+      `insert into public.courses (
+         skill_id, slug, title, description, difficulty, publication_status, outcomes, completion_rules
+       )
+       values (
+         $1::uuid, $2, 'Post-Reset Graphics Foundations', 'Design composition foundations.', 'Beginner', 'draft',
+         '["Apply typographic hierarchy"]'::jsonb,
+         '{"requireAllRequiredLessons":true,"requireAllActivities":false,"requireAllAssessments":false,"requireChallengeSubmission":false,"requireChallengeApproval":false}'::jsonb
+       )
+       returning id, skill_id, slug`,
+      [skill2.id, FIXTURE_GRAPHICS_COURSE_SLUG]
+    )
+  ).rows[0];
+  await db.query(
+    `insert into public.course_skills (course_id, skill_id, is_primary) values ($1::uuid, $2::uuid, true)`,
+    [course2.id, skill2.id]
+  );
+  const c2Phase = (
+    await db.query(
+      `insert into public.phases (course_id, position, title, publication_status)
+       values ($1::uuid, 1, 'Visual Systems', 'published') returning id`,
+      [course2.id]
+    )
+  ).rows[0];
+  await db.query(
+    `insert into public.lessons (phase_id, position, title, publication_status, is_required, est_minutes, blocks)
+     values ($1::uuid, 1, 'Grid & Hierarchy', 'published', true, 15, '[{"id":"g1","type":"paragraph","text":"Visual hierarchy guides reader attention."}]'::jsonb)`,
+    [c2Phase.id]
+  );
+  await db.query(`update public.courses set publication_status = 'published' where id = $1::uuid`, [course2.id]);
+
+  return { skill1, course1, phase1, l1, l2, act1, quiz1, challenge1, skill2, course2 };
 }
 
 /** @param {PGliteInstance} db */
@@ -44,47 +200,74 @@ async function seedAdminAndLearners(db) {
   return { admin, learnerA, learnerB };
 }
 
-test('PostgreSQL Migrations 000001-000010 apply cleanly, stay idempotent on re-run, and match standalone bootstrap', async () => {
-  const db = await setupMigratedDb();
+test('PostgreSQL Migrations 000001-000017 apply cleanly, stay idempotent on re-run, and match clean post-reset bootstrap', async () => {
+  const db = await createSupabasePglite();
+  await applyMigrationsUpTo(db, '20261130000016_lesson_assignments.sql');
+  await applyMigrationsUpTo(db, '20261130000016_lesson_assignments.sql');
+  const resetSql = fs.readFileSync(
+    path.resolve('supabase/migrations/20261207000017_curriculum_reset_archive.sql'),
+    'utf8'
+  );
+  await db.exec(resetSql);
+
   const initialCounts = await db.query(`
     select
       (select count(*)::int from public.categories) as cats,
-      (select count(*)::int from public.skills) as skills,
-      (select count(*)::int from public.courses) as courses,
-      (select count(*)::int from public.quizzes) as quizzes,
-      (select count(*)::int from public.challenges) as challenges,
-      (select count(*)::int from public.opportunities) as opps
+      (select count(*)::int from public.opportunities) as opps,
+      (select count(*)::int from public.skills) as total_skills,
+      (select count(*)::int from public.skills where publication_status = 'published') as pub_skills,
+      (select count(*)::int from public.skills where publication_status = 'archived') as arch_skills,
+      (select count(*)::int from public.courses) as total_courses,
+      (select count(*)::int from public.courses where publication_status = 'published') as pub_courses,
+      (select count(*)::int from public.courses where publication_status = 'archived') as arch_courses,
+      (select count(*)::int from public.quizzes where publication_status = 'published') as pub_quizzes,
+      (select count(*)::int from public.challenges where publication_status = 'published') as pub_challenges
   `);
-  assert.ok(initialCounts.rows[0].courses >= 4);
-  assert.ok(initialCounts.rows[0].skills >= 4);
+  assert.equal(initialCounts.rows[0].cats, 7);
+  assert.ok(initialCounts.rows[0].opps >= 0);
+  assert.ok(initialCounts.rows[0].arch_skills >= 4);
+  assert.ok(initialCounts.rows[0].arch_courses >= 4);
+  assert.equal(initialCounts.rows[0].pub_skills, 0);
+  assert.equal(initialCounts.rows[0].pub_courses, 0);
+  assert.equal(initialCounts.rows[0].pub_quizzes, 0);
+  assert.equal(initialCounts.rows[0].pub_challenges, 0);
 
-  // Re-applying all migrations must be idempotent and produce zero duplicates
-  await applyAllMigrations(db);
+  // Re-applying curriculum reset migration 000017 must stay idempotent and produce zero duplicates
+  await db.exec(resetSql);
   const secondCounts = await db.query(`
     select
       (select count(*)::int from public.categories) as cats,
-      (select count(*)::int from public.skills) as skills,
-      (select count(*)::int from public.courses) as courses,
-      (select count(*)::int from public.quizzes) as quizzes,
-      (select count(*)::int from public.challenges) as challenges,
-      (select count(*)::int from public.opportunities) as opps
+      (select count(*)::int from public.opportunities) as opps,
+      (select count(*)::int from public.skills) as total_skills,
+      (select count(*)::int from public.skills where publication_status = 'published') as pub_skills,
+      (select count(*)::int from public.skills where publication_status = 'archived') as arch_skills,
+      (select count(*)::int from public.courses) as total_courses,
+      (select count(*)::int from public.courses where publication_status = 'published') as pub_courses,
+      (select count(*)::int from public.courses where publication_status = 'archived') as arch_courses,
+      (select count(*)::int from public.quizzes where publication_status = 'published') as pub_quizzes,
+      (select count(*)::int from public.challenges where publication_status = 'published') as pub_challenges
   `);
   assert.deepEqual(secondCounts.rows[0], initialCounts.rows[0]);
 
-  // Standalone 01-06 bootstrap path produces equivalent schema, seed counts, and hardened functions
+  // Standalone 01-06 bootstrap path produces clean zero-curriculum state with preserved categories & opportunities
   const standaloneDb = await createSupabasePglite();
   await applyStandaloneSql(standaloneDb);
   await applyStandaloneSql(standaloneDb);
   const standaloneCounts = await standaloneDb.query(`
     select
       (select count(*)::int from public.categories) as cats,
+      (select count(*)::int from public.opportunities) as opps,
       (select count(*)::int from public.skills) as skills,
       (select count(*)::int from public.courses) as courses,
       (select count(*)::int from public.quizzes) as quizzes,
-      (select count(*)::int from public.challenges) as challenges,
-      (select count(*)::int from public.opportunities) as opps
+      (select count(*)::int from public.challenges) as challenges
   `);
-  assert.deepEqual(standaloneCounts.rows[0], initialCounts.rows[0]);
+  assert.equal(standaloneCounts.rows[0].cats, initialCounts.rows[0].cats);
+  assert.equal(standaloneCounts.rows[0].opps, initialCounts.rows[0].opps);
+  assert.equal(standaloneCounts.rows[0].skills, 0);
+  assert.equal(standaloneCounts.rows[0].courses, 0);
+  assert.equal(standaloneCounts.rows[0].quizzes, 0);
+  assert.equal(standaloneCounts.rows[0].challenges, 0);
 });
 
 test('PostgreSQL Auth & Profiles: role escalation blocked, unconfirmed admin denied, service_role required for role assignment', async () => {
@@ -166,19 +349,11 @@ test('PostgreSQL Auth & Profiles: role escalation blocked, unconfirmed admin den
 test('PostgreSQL RLS & Grants: strict anon blocks, column locks on questions, cross-learner isolation, and internal RPC locks', async () => {
   const db = await setupMigratedDb();
   const { admin, learnerA, learnerB } = await seedAdminAndLearners(db);
+  const fixture = await seedPublishedCatalogForTests(db);
 
-  const courseRow = (
-    await db.query(`select id, skill_id from public.courses where slug = $1`, [SEEDED_FRONTEND_COURSE_SLUG])
-  ).rows[0];
-  const quizRow = (
-    await db.query(`select id from public.quizzes where course_id = $1::uuid limit 1`, [courseRow.id])
-  ).rows[0];
-  const lessonRow = (
-    await db.query(
-      `select l.id from public.lessons l join public.phases p on p.id = l.phase_id where p.course_id = $1::uuid limit 1`,
-      [courseRow.id]
-    )
-  ).rows[0];
+  const courseRow = fixture.course1;
+  const quizRow = fixture.quiz1;
+  const lessonRow = fixture.l1;
 
   // Learner A enrolls and completes 1 lesson
   await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
@@ -193,7 +368,7 @@ test('PostgreSQL RLS & Grants: strict anon blocks, column locks on questions, cr
       assert.ok(res.rows[0].n >= 0, `anon should read ${pubTable}`);
     }
     const pubCourses = await tx.query(`select count(*)::int as n from public.courses`);
-    assert.ok(pubCourses.rows[0].n >= 4);
+    assert.equal(pubCourses.rows[0].n, 2);
   });
 
   // Learner cannot mutate catalog tables (blocked by catalog_admin_* RLS)
@@ -314,11 +489,10 @@ test('PostgreSQL RLS & Grants: strict anon blocks, column locks on questions, cr
 test('PostgreSQL Progression: quizzes never grant demonstrated, 0-challenge courses stay practising, curriculum & revision trigger downward recomputation', async () => {
   const db = await setupMigratedDb();
   const { admin, learnerA } = await seedAdminAndLearners(db);
+  const fixture = await seedPublishedCatalogForTests(db);
 
-  // 1. Complete ALL lessons, activities, and quizzes on seeded Frontend course (has capstone challenge)
-  const course = (
-    await db.query(`select id, skill_id from public.courses where slug = $1`, [SEEDED_FRONTEND_COURSE_SLUG])
-  ).rows[0];
+  // 1. Complete ALL lessons, activities, and quizzes on published Frontend fixture course (has capstone challenge)
+  const course = fixture.course1;
 
   await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
     await tx.query(`select public.enroll_in_course($1::uuid)`, [course.id]);
@@ -510,10 +684,9 @@ test('PostgreSQL Progression: quizzes never grant demonstrated, 0-challenge cour
 test('PostgreSQL Quizzes: all 10 question formats, validation, answer hiding, max_attempts, cross-quiz idempotency, and manual grading', async () => {
   const db = await setupMigratedDb();
   const { admin, learnerA } = await seedAdminAndLearners(db);
+  const fixture = await seedPublishedCatalogForTests(db);
 
-  const skillRow = (
-    await db.query(`select id from public.skills limit 1`)
-  ).rows[0];
+  const skillRow = fixture.skill1;
 
   const quizA = (
     await db.query(
@@ -782,8 +955,9 @@ test('PostgreSQL Quizzes: all 10 question formats, validation, answer hiding, ma
 test('PostgreSQL Submissions & Storage: folder/extension/MIME/size/ownership checks, rubric enforcement, and orphan-only delete', async () => {
   const db = await setupMigratedDb();
   const { admin, learnerA, learnerB } = await seedAdminAndLearners(db);
+  const fixture = await seedPublishedCatalogForTests(db);
 
-  const skillId = (await db.query(`select id from public.skills limit 1`)).rows[0].id;
+  const skillId = fixture.skill1.id;
   const restrictedChallenge = (
     await db.query(
       `insert into public.challenges (
@@ -869,7 +1043,7 @@ test('PostgreSQL Submissions & Storage: folder/extension/MIME/size/ownership che
           [restrictedChallenge.id]
         )
       ),
-    /Written text deliverables are not permitted/i
+    /Written (?:text deliverables|narrative submissions) are not permitted/i
   );
   await assert.rejects(
     () =>
@@ -879,7 +1053,7 @@ test('PostgreSQL Submissions & Storage: folder/extension/MIME/size/ownership che
           [restrictedChallenge.id, wrongMimePath]
         )
       ),
-    /MIME type "application\/pdf" is not permitted/i
+    /Uploaded file MIME type \(application\/pdf\) is not accepted/i
   );
   await assert.rejects(
     () =>
@@ -889,7 +1063,7 @@ test('PostgreSQL Submissions & Storage: folder/extension/MIME/size/ownership che
           [restrictedChallenge.id, oversizedPath]
         )
       ),
-    /exceeds the 2 MB limit/i
+    /exceeds the 2 MB size limit/i
   );
   await assert.rejects(
     () =>
@@ -899,7 +1073,7 @@ test('PostgreSQL Submissions & Storage: folder/extension/MIME/size/ownership che
           [restrictedChallenge.id, learnerBPath]
         )
       ),
-    /Invalid evidence file ownership path/i
+    /must belong to your private user folder/i
   );
 
   // Valid submission succeeds & blocks deletion of referenced file while allowing orphan deletion
@@ -970,6 +1144,7 @@ test('PostgreSQL Submissions & Storage: folder/extension/MIME/size/ownership che
 test('PostgreSQL get_dashboard() SQL Contract: all 7 test cases + cross-user & anon isolation', async () => {
   const db = await setupMigratedDb();
   const { admin, learnerA, learnerB } = await seedAdminAndLearners(db);
+  const fixture = await seedPublishedCatalogForTests(db);
 
   // Case 1 & 6: Brand-new learner with zero activity & zero attempts
   await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
@@ -984,7 +1159,9 @@ test('PostgreSQL get_dashboard() SQL Contract: all 7 test cases + cross-user & a
     assert.equal(d.understanding.totalAttempts, 0);
     assert.equal(d.understanding.averageScore, 0);
     assert.deepEqual(d.enrolledCourses, []);
+    assert.deepEqual(d.archivedCourses, []);
     assert.deepEqual(d.skillLevels, []);
+    assert.deepEqual(d.archivedSkillLevels, []);
     assert.equal(d.weeklyMinutes.length, 9);
     assert.equal(d.hourlyDistribution.length, 6);
     assert.ok(d.weeklyMinutes.every((/** @type {{ minutes: number }} */ w) => w.minutes === 0));
@@ -992,14 +1169,14 @@ test('PostgreSQL get_dashboard() SQL Contract: all 7 test cases + cross-user & a
   });
 
   // Case 2: Learner with 1 enrolled course
-  const c1 = (await db.query(`select id from public.courses where slug = $1`, [SEEDED_FRONTEND_COURSE_SLUG])).rows[0];
-  const c2 = (await db.query(`select id from public.courses where slug = $1`, [SEEDED_GRAPHICS_COURSE_SLUG])).rows[0];
+  const c1 = fixture.course1;
+  const c2 = fixture.course2;
   await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
     await tx.query(`select public.enroll_in_course($1::uuid)`, [c1.id]);
     const d = (await tx.query(`select public.get_dashboard() as d`)).rows[0].d;
     assert.equal(d.learning.activeCourses, 1);
     assert.equal(d.enrolledCourses.length, 1);
-    assert.equal(d.enrolledCourses[0].slug, SEEDED_FRONTEND_COURSE_SLUG);
+    assert.equal(d.enrolledCourses[0].slug, FIXTURE_FRONTEND_COURSE_SLUG);
     assert.equal(d.enrolledCourses[0].progress.isCompleted, false);
   });
 
@@ -1104,23 +1281,12 @@ test('PostgreSQL get_dashboard() SQL Contract: all 7 test cases + cross-user & a
 test('PostgreSQL Bulk Content Import & Snapshot Recovery: RLS, validation rollback, progress preservation, and idempotency', async () => {
   const db = await setupMigratedDb();
   const { admin, learnerA } = await seedAdminAndLearners(db);
+  const fixture = await seedPublishedCatalogForTests(db);
 
-  const courseRow = (
-    await db.query(`select id, slug, title, version from public.courses where slug = $1`, [
-      SEEDED_FRONTEND_COURSE_SLUG,
-    ])
-  ).rows[0];
-  const phasesRes = await db.query(
-    `select id, title, position from public.phases where course_id = $1::uuid order by position asc`,
-    [courseRow.id]
-  );
-  const firstPhase = phasesRes.rows[0];
-  const lessonsRes = await db.query(
-    `select id, title, position, publication_status from public.lessons where phase_id = $1::uuid order by position asc`,
-    [firstPhase.id]
-  );
-  const lesson1 = lessonsRes.rows[0];
-  const lesson2 = lessonsRes.rows[1];
+  const courseRow = fixture.course1;
+  const firstPhase = fixture.phase1;
+  const lesson1 = fixture.l1;
+  const lesson2 = fixture.l2;
 
   // Learner A enrolls and completes Lesson 1
   await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
@@ -1388,4 +1554,262 @@ test('PostgreSQL Bulk Content Import & Snapshot Recovery: RLS, validation rollba
     assert.ok(historyRows.some((/** @type {any} */ r) => r.status === 'restored'));
   });
 });
+
+test('PostgreSQL Curriculum Reset (000017): backup isolation, non-destructive archival, 100% learner history preservation, and clean post-reset rebuild', async () => {
+  const db = await createSupabasePglite();
+  await applyMigrationsUpTo(db, '20261130000016_lesson_assignments.sql');
+  const { admin, learnerA, learnerB } = await seedAdminAndLearners(db);
+
+  // Seed an existing opportunity row to verify opportunities stay intact and readable across 000017
+  await db.query(
+    `insert into public.opportunities (title, organization, opportunity_type, work_mode, location, summary)
+     values ('Frontend Junior Fellow', 'Kord Studio', 'Apprenticeship', 'Remote', 'Remote', 'Apply semantic web craft on live client builds.')`
+  );
+
+  const legacyCourse = (
+    await db.query(`select id, skill_id from public.courses where slug = $1`, [SEEDED_FRONTEND_COURSE_SLUG])
+  ).rows[0];
+  const preResetCounts = (
+    await db.query(`
+      select
+        (select count(*)::int from public.categories) as categories,
+        (select count(*)::int from public.opportunities) as opportunities,
+        (select count(*)::int from public.skills) as skills,
+        (select count(*)::int from public.courses) as courses,
+        (select count(*)::int from public.phases) as phases,
+        (select count(*)::int from public.lessons) as lessons,
+        (select count(*)::int from public.quizzes) as quizzes,
+        (select count(*)::int from public.challenges) as challenges
+    `)
+  ).rows[0];
+
+  // Build full pre-reset historical learner footprint on legacy Frontend course
+  await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
+    await tx.query(`select public.enroll_in_course($1::uuid)`, [legacyCourse.id]);
+  });
+  const lessons = (
+    await db.query(
+      `select l.id from public.lessons l join public.phases p on p.id = l.phase_id where p.course_id = $1::uuid and l.publication_status = 'published' and l.is_required = true`,
+      [legacyCourse.id]
+    )
+  ).rows;
+  const activities = (
+    await db.query(
+      `select a.id from public.activities a join public.phases p on p.id = a.phase_id where p.course_id = $1::uuid and a.is_required = true`,
+      [legacyCourse.id]
+    )
+  ).rows;
+  await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
+    for (const l of lessons) {
+      await tx.query(`select public.set_lesson_completion($1::uuid, true)`, [l.id]);
+    }
+    for (const a of activities) {
+      await tx.query(`select public.set_activity_completion($1::uuid, true, 'Pre-reset artifact')`, [a.id]);
+    }
+  });
+  const quizzes = (await db.query(`select id from public.quizzes where course_id = $1::uuid`, [legacyCourse.id])).rows;
+  for (const qz of quizzes) {
+    const qs = (
+      await db.query(`select id, question_type, correct_index, answer_config from public.questions where quiz_id = $1::uuid`, [qz.id])
+    ).rows;
+    /** @type {Record<string, unknown>} */
+    const ans = {};
+    for (const q of qs) {
+      if (q.question_type === 'multiple_select') ans[q.id] = q.answer_config.correctIndices;
+      else if (q.question_type === 'fill_blank') ans[q.id] = q.answer_config.acceptedAnswers[0];
+      else if (q.question_type === 'ordering') ans[q.id] = q.answer_config.correctOrder;
+      else ans[q.id] = q.correct_index;
+    }
+    await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
+      await tx.query(`select public.start_quiz_session($1::uuid)`, [qz.id]);
+      await tx.query(`select public.submit_quiz($1::uuid, $2::jsonb, $3)`, [qz.id, JSON.stringify(ans), `pre-reset-${qz.id}`]);
+    });
+  }
+  const ch = (await db.query(`select id, rubric from public.challenges where course_id = $1::uuid`, [legacyCourse.id])).rows[0];
+  let subId = '';
+  await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
+    const s = await tx.query(
+      `select id from public.submit_challenge_evidence($1::uuid, 'https://example.com/pre-reset-cap', null, null, null, '', 'Completed pre-reset capstone implementation cleanly.', 'pre-reset-cap-1')`,
+      [ch.id]
+    );
+    subId = s.rows[0].id;
+  });
+  const maxRubric = Object.fromEntries(ch.rubric.map((/** @type {{ id: string; maxPoints: number }} */ r) => [r.id, r.maxPoints]));
+  await asActor(db, { role: 'authenticated', userId: admin.id }, async (tx) => {
+    await tx.query(
+      `select public.review_submission($1::uuid, 'approved', $2::jsonb, 20, 20, 'Pre-reset capstone verified')`,
+      [subId, JSON.stringify(maxRubric)]
+    );
+  });
+
+  // Verify pre-reset completion state before running 000017
+  const preSkill = (
+    await db.query(`select level from public.user_skills where user_id = $1::uuid and skill_id = $2::uuid`, [learnerA.id, legacyCourse.skill_id])
+  ).rows[0];
+  assert.equal(preSkill.level, 'verified');
+
+  // Apply 20261207000017_curriculum_reset_archive.sql TWICE (idempotency check)
+  const resetSql = fs.readFileSync(
+    path.resolve('supabase/migrations/20261207000017_curriculum_reset_archive.sql'),
+    'utf8'
+  );
+  await db.exec(resetSql);
+  await db.exec(resetSql);
+
+  // 1. Backup schema snapshots exist with exact pre-reset row counts and stay inaccessible to anon/authenticated
+  const backupCounts = (
+    await db.query(`
+      select
+        (select count(*)::int from legacy_backup.skills) as skills,
+        (select count(*)::int from legacy_backup.courses) as courses,
+        (select count(*)::int from legacy_backup.phases) as phases,
+        (select count(*)::int from legacy_backup.lessons) as lessons,
+        (select count(*)::int from legacy_backup.quizzes) as quizzes,
+        (select count(*)::int from legacy_backup.challenges) as challenges
+    `)
+  ).rows[0];
+  assert.equal(backupCounts.skills, preResetCounts.skills);
+  assert.equal(backupCounts.courses, preResetCounts.courses);
+  assert.equal(backupCounts.phases, preResetCounts.phases);
+  assert.equal(backupCounts.lessons, preResetCounts.lessons);
+  assert.equal(backupCounts.quizzes, preResetCounts.quizzes);
+  assert.equal(backupCounts.challenges, preResetCounts.challenges);
+
+  for (const role of ['anon', 'authenticated']) {
+    await assert.rejects(
+      () =>
+        asActor(db, { role, userId: role === 'authenticated' ? admin.id : null }, (tx) =>
+          tx.query(`select * from legacy_backup.courses limit 1`)
+        ),
+      /permission denied/i
+    );
+  }
+
+  // 2. Zero active published curriculum remains; categories & opportunities remain intact
+  const postCounts = (
+    await db.query(`
+      select
+        (select count(*)::int from public.categories) as categories,
+        (select count(*)::int from public.opportunities) as opportunities,
+        (select count(*)::int from public.skills where publication_status = 'published') as pub_skills,
+        (select count(*)::int from public.courses where publication_status = 'published') as pub_courses,
+        (select count(*)::int from public.phases where publication_status = 'published') as pub_phases,
+        (select count(*)::int from public.lessons where publication_status = 'published') as pub_lessons,
+        (select count(*)::int from public.quizzes where publication_status = 'published') as pub_quizzes,
+        (select count(*)::int from public.challenges where publication_status = 'published') as pub_challenges
+    `)
+  ).rows[0];
+  assert.equal(postCounts.categories, preResetCounts.categories);
+  assert.equal(postCounts.opportunities, preResetCounts.opportunities);
+  assert.equal(postCounts.pub_skills, 0);
+  assert.equal(postCounts.pub_courses, 0);
+  assert.equal(postCounts.pub_phases, 0);
+  assert.equal(postCounts.pub_lessons, 0);
+  assert.equal(postCounts.pub_quizzes, 0);
+  assert.equal(postCounts.pub_challenges, 0);
+
+  // 3. Learner A historical records (enrollments, completions, progress, attempts, submissions, user_skills, audit logs) 100% intact
+  const preservedEnr = (
+    await db.query(
+      `select status, completion_state from public.course_enrollments where user_id = $1::uuid and course_id = $2::uuid`,
+      [learnerA.id, legacyCourse.id]
+    )
+  ).rows[0];
+  const preservedCc = (
+    await db.query(
+      `select completion_state, practical_approved from public.course_completions where user_id = $1::uuid and course_id = $2::uuid`,
+      [learnerA.id, legacyCourse.id]
+    )
+  ).rows[0];
+  const preservedSkill = (
+    await db.query(
+      `select level from public.user_skills where user_id = $1::uuid and skill_id = $2::uuid`,
+      [learnerA.id, legacyCourse.skill_id]
+    )
+  ).rows[0];
+  const preservedAuditCount = (
+    await db.query(`select count(*)::int as cnt from public.admin_audit_logs`)
+  ).rows[0].cnt;
+  assert.equal(preservedEnr.status, 'completed');
+  assert.equal(preservedEnr.completion_state, 'completed_verified');
+  assert.equal(preservedCc.completion_state, 'completed_verified');
+  assert.equal(preservedCc.practical_approved, true);
+  assert.equal(preservedSkill.level, 'verified');
+  assert.ok(preservedAuditCount >= 1);
+
+  // 4. Anon sees 0 curriculum rows while categories & opportunities remain public
+  await asActor(db, { role: 'anon' }, async (tx) => {
+    for (const hiddenTable of ['skills', 'courses', 'phases', 'lessons', 'lesson_resources', 'activities']) {
+      const r = await tx.query(`select count(*)::int as n from public.${hiddenTable}`);
+      assert.equal(r.rows[0].n, 0, `anon should see 0 archived rows in ${hiddenTable}`);
+    }
+    const cats = await tx.query(`select count(*)::int as n from public.categories`);
+    const opps = await tx.query(`select count(*)::int as n from public.opportunities`);
+    assert.equal(cats.rows[0].n, 7);
+    assert.equal(opps.rows[0].n, preResetCounts.opportunities);
+    assert.ok(opps.rows[0].n >= 1);
+  });
+
+  // 5. Learner A (historical) can read own archived history via RLS and get_dashboard(); Learner B sees 0 archived items
+  await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
+    const coursesRead = await tx.query(`select count(*)::int as n from public.courses where id = $1::uuid`, [legacyCourse.id]);
+    assert.equal(coursesRead.rows[0].n, 1);
+    const dash = (await tx.query(`select public.get_dashboard() as d`)).rows[0].d;
+    assert.equal(dash.learning.activeCourses, 0);
+    assert.equal(dash.learning.completedCourses, 0);
+    assert.deepEqual(dash.enrolledCourses, []);
+    assert.deepEqual(dash.skillLevels, []);
+    assert.equal(dash.archivedCourses.length, 1);
+    assert.equal(dash.archivedCourses[0].slug, SEEDED_FRONTEND_COURSE_SLUG);
+    assert.ok(dash.archivedSkillLevels.length >= 1);
+    const primaryArchSkill = dash.archivedSkillLevels.find(
+      (/** @type {{ skillId: string; level: string }} */ s) => s.skillId === legacyCourse.skill_id
+    );
+    assert.ok(primaryArchSkill);
+    assert.equal(primaryArchSkill.level, 'verified');
+  });
+
+  // Archived items block new enrollment/submission/quiz starts (separate transactions so Postgres errors roll back cleanly)
+  await assert.rejects(
+    () => asActor(db, { role: 'authenticated', userId: learnerA.id }, (tx) => tx.query(`select public.enroll_in_course($1::uuid)`, [legacyCourse.id])),
+    /Published course not found|not currently published/i
+  );
+  await assert.rejects(
+    () => asActor(db, { role: 'authenticated', userId: learnerA.id }, (tx) => tx.query(`select public.start_quiz_session($1::uuid)`, [quizzes[0].id])),
+    /Assessment not found|not currently published/i
+  );
+  await assert.rejects(
+    () =>
+      asActor(db, { role: 'authenticated', userId: learnerA.id }, (tx) =>
+        tx.query(
+          `select public.submit_challenge_evidence($1::uuid, 'https://example.com/late', null, null, null, '', 'Late attempt against archived challenge.', 'arch-ch-1')`,
+          [ch.id]
+        )
+      ),
+    /not currently published/i
+  );
+
+  await asActor(db, { role: 'authenticated', userId: learnerB.id }, async (tx) => {
+    for (const tbl of ['skills', 'courses', 'quizzes', 'challenges']) {
+      const r = await tx.query(`select count(*)::int as n from public.${tbl}`);
+      assert.equal(r.rows[0].n, 0, `unrelated Learner B must see 0 archived rows in ${tbl}`);
+    }
+    const dashB = (await tx.query(`select public.get_dashboard() as d`)).rows[0].d;
+    assert.deepEqual(dashB.archivedCourses, []);
+    assert.deepEqual(dashB.archivedSkillLevels, []);
+  });
+
+  // 6. Post-reset brand-new curriculum builds cleanly without disturbing archived records or Learner A's history
+  const rebuilt = await seedPublishedCatalogForTests(db);
+  assert.notEqual(rebuilt.course1.id, legacyCourse.id);
+  await asActor(db, { role: 'authenticated', userId: learnerB.id }, async (tx) => {
+    await tx.query(`select public.enroll_in_course($1::uuid)`, [rebuilt.course1.id]);
+    const dashB = (await tx.query(`select public.get_dashboard() as d`)).rows[0].d;
+    assert.equal(dashB.learning.activeCourses, 1);
+    assert.equal(dashB.enrolledCourses.length, 1);
+    assert.equal(dashB.enrolledCourses[0].slug, FIXTURE_FRONTEND_COURSE_SLUG);
+    assert.deepEqual(dashB.archivedCourses, []);
+  });
+});
+
 

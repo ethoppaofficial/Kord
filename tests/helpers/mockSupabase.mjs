@@ -1,8 +1,17 @@
 import { DEFAULT_CATEGORIES } from '../../src/lib/constants.js';
 import { createCatalogSkills } from '../../src/lib/curriculum/catalogSkillsSeed.js';
 import { createFlagshipCurriculumSeed } from '../../src/lib/curriculum/flagshipCoursesSeed.js';
-import { gradeAssessmentAttempt } from '../../src/lib/assessmentEngine.js';
-import { computeCourseProgress } from '../../src/lib/progressionEngine.js';
+import {
+  gradeAssessmentAttempt,
+  selectAttemptQuestions,
+  shuffleQuestionOptions,
+} from '../../src/lib/assessmentEngine.js';
+import { computeCourseProgress, isGrandfatheredLessonAssignment } from '../../src/lib/progressionEngine.js';
+import {
+  EVIDENCE_ALLOWED_EXTENSIONS,
+  EVIDENCE_ALLOWED_MIME_TYPES,
+  validateLessonAssignmentConfig,
+} from '../../src/lib/validators.js';
 
 /** @typedef {import('../../src/types/kord.d.ts').AppSupabaseClient} AppSupabaseClient */
 /** @typedef {import('../../src/types/kord.d.ts').SupabaseAuthUserLike} SupabaseAuthUserLike */
@@ -236,6 +245,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
         allowed_mime_types: ch.allowedMimeTypes || [],
         max_file_size_mb: ch.maxFileSizeMb || 25,
         is_required: ch.isRequired !== false,
+        publication_status: ch.publicationStatus || 'published',
         rubric: ch.rubric || [],
       });
     }
@@ -282,6 +292,9 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
     quiz_sessions: [],
     quiz_attempts: [],
     submissions: [],
+    lesson_assignments: [],
+    lesson_assignment_submissions: [],
+    lesson_assignment_submission_files: [],
     user_skills: [],
     admin_audit_logs: [],
   };
@@ -339,7 +352,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
     }
     /** @type {Set<(event: string, session: SupabaseAuthSessionLike | null) => void>} */
     const listeners = new Set();
-    /** @type {Map<string, unknown>} */
+    /** @type {Map<string, { owner?: string; size?: number; type?: string; data?: any; file?: any }>} */
     const evidenceStorage = new Map();
 
     const STORAGE_KEY = 'kord-auth-user-id';
@@ -444,7 +457,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
     function recomputeUserProgressForCourse(userId, courseId) {
       if (!courseId) return;
       const course = buildDomainCourse(courseId);
-      if (!course) return;
+      if (!course || course.publicationStatus === 'archived') return;
       const enrollment = tables.course_enrollments.find(
         (e) => e.user_id === userId && e.course_id === courseId
       );
@@ -461,7 +474,7 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           publicationStatus: q.publication_status || 'published',
         }));
       const courseChallenges = tables.challenges
-        .filter((ch) => ch.course_id === courseId)
+        .filter((ch) => ch.course_id === courseId && (ch.publication_status || 'published') === 'published')
         .map((ch) => ({
           id: ch.id,
           skillId: ch.skill_id,
@@ -471,6 +484,30 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           maxScore: ch.max_score,
           passingScore: ch.passing_score,
           isRequired: ch.is_required !== false,
+          publicationStatus: ch.publication_status || 'published',
+        }));
+
+      /** @type {any[]} */
+      const lessonAssignments = tables.lesson_assignments.map((a) => ({
+        id: a.id,
+        lessonId: a.lesson_id,
+        position: Number(a.position || 1),
+        title: a.title,
+        required: a.required !== false,
+        publicationStatus: a.publication_status || 'draft',
+        createdAt: a.created_at,
+      }));
+      /** @type {any[]} */
+      const lessonAssignmentSubmissions = tables.lesson_assignment_submissions
+        .filter((s) => s.user_id === userId && s.course_id === courseId)
+        .map((s) => ({
+          id: s.id,
+          assignmentId: s.assignment_id,
+          userId: s.user_id,
+          courseId: s.course_id,
+          lessonId: s.lesson_id,
+          versionNumber: Number(s.version_number || 0),
+          status: s.status,
         }));
 
       const summary = computeCourseProgress({
@@ -516,12 +553,16 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
             status: s.status,
             createdAt: s.created_at,
           })),
+        lessonAssignments,
+        lessonAssignmentSubmissions,
         enrollment: {
           id: enrollment.id,
           userId: enrollment.user_id,
           courseId: enrollment.course_id,
           status: enrollment.status,
+          completionState: enrollment.completion_state || 'in_progress',
           enrolledAt: enrollment.enrolled_at,
+          completedAt: enrollment.completed_at || null,
         },
       });
 
@@ -535,6 +576,8 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
       // Recompute user skill level for linked skills
       for (const sid of course.associatedSkillIds || [course.skillId]) {
         if (!sid) continue;
+        const skillRow = tables.skills.find((s) => s.id === sid);
+        if (!skillRow || skillRow.publication_status === 'archived') continue;
         const skillCourses = tables.courses
           .filter((c) => c.publication_status === 'published')
           .filter(
@@ -718,6 +761,14 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
         cloned.activities = act
           ? { phase_id: act.phase_id, phases: ph ? { course_id: ph.course_id } : null }
           : null;
+      } else if (table === 'course_enrollments' && selectCols.includes('courses!course_enrollments_course_id_fkey')) {
+        const c = tables.courses.find((x) => x.id === cloned.course_id) || null;
+        const sk = c ? tables.skills.find((s) => s.id === c.skill_id) || null : null;
+        cloned.courses = c ? { ...structuredClone(c), skills: sk ? structuredClone(sk) : null } : null;
+      } else if (table === 'user_skills' && selectCols.includes('skills!user_skills_skill_id_fkey')) {
+        cloned.skills = structuredClone(
+          tables.skills.find((s) => s.id === cloned.skill_id) || null
+        );
       }
 
       return cloned;
@@ -743,6 +794,20 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
       let limitN = null;
 
       function applyMutationAndQuery() {
+        if (
+          op !== 'select' &&
+          (table === 'lesson_assignment_submissions' ||
+            table === 'lesson_assignment_submission_files' ||
+            table === 'lesson_assignments')
+        ) {
+          return {
+            data: null,
+            error: {
+              message: `Direct mutations on ${table} are forbidden; use hardened RPCs`,
+            },
+          };
+        }
+
         const matches = (/** @type {Record<string, any>} */ r) => filters.every((fn) => fn(r));
 
         if (op === 'insert') {
@@ -821,6 +886,117 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
 
         // select
         let list = targetTable.filter(matches);
+        if (
+          table === 'skills' ||
+          table === 'courses' ||
+          table === 'phases' ||
+          table === 'lessons' ||
+          table === 'quizzes' ||
+          table === 'challenges'
+        ) {
+          const active = readActiveUser();
+          const profile = active ? tables.profiles.find((p) => p.id === active.id) : null;
+          if (!profile || profile.role !== 'admin') {
+            if (table === 'skills') {
+              list = list.filter(
+                (s) =>
+                  (s.publication_status || 'published') === 'published' ||
+                  (s.publication_status === 'archived' &&
+                    active &&
+                    (tables.user_skills.some((us) => us.skill_id === s.id && us.user_id === active.id) ||
+                      tables.enrollments.some((e) => e.skill_id === s.id && e.user_id === active.id) ||
+                      tables.course_enrollments.some((ce) => ce.skill_id === s.id && ce.user_id === active.id)))
+              );
+            } else if (table === 'courses') {
+              list = list.filter(
+                (c) =>
+                  (c.publication_status || 'published') === 'published' ||
+                  (c.publication_status === 'archived' &&
+                    active &&
+                    (tables.course_enrollments.some((ce) => ce.course_id === c.id && ce.user_id === active.id) ||
+                      tables.course_completions.some((cc) => cc.course_id === c.id && cc.user_id === active.id) ||
+                      tables.lesson_progress.some((lp) => lp.course_id === c.id && lp.user_id === active.id)))
+              );
+            } else if (table === 'phases') {
+              list = list.filter((p) => {
+                const c = tables.courses.find((x) => x.id === p.course_id);
+                if ((p.publication_status || 'published') === 'published' && (c?.publication_status || 'published') === 'published') {
+                  return true;
+                }
+                return (
+                  p.publication_status === 'archived' &&
+                  active &&
+                  (tables.course_enrollments.some((ce) => ce.course_id === p.course_id && ce.user_id === active.id) ||
+                    tables.lesson_progress.some((lp) => lp.course_id === p.course_id && lp.user_id === active.id))
+                );
+              });
+            } else if (table === 'lessons') {
+              list = list.filter((l) => {
+                const p = tables.phases.find((x) => x.id === l.phase_id);
+                const c = p ? tables.courses.find((x) => x.id === p.course_id) : null;
+                if (
+                  (l.publication_status || 'published') === 'published' &&
+                  (p?.publication_status || 'published') === 'published' &&
+                  (c?.publication_status || 'published') === 'published'
+                ) {
+                  return true;
+                }
+                return (
+                  l.publication_status === 'archived' &&
+                  active &&
+                  (tables.lesson_progress.some((lp) => lp.lesson_id === l.id && lp.user_id === active.id) ||
+                    tables.lesson_assignment_submissions.some((las) => las.lesson_id === l.id && las.user_id === active.id))
+                );
+              });
+            } else if (table === 'quizzes') {
+              if (!active) {
+                list = [];
+              } else {
+                list = list.filter(
+                  (q) =>
+                    (q.publication_status || 'published') === 'published' ||
+                    (q.publication_status === 'archived' &&
+                      tables.quiz_attempts.some((qa) => qa.quiz_id === q.id && qa.user_id === active.id))
+                );
+              }
+            } else if (table === 'challenges') {
+              if (!active) {
+                list = [];
+              } else {
+                list = list.filter(
+                  (ch) =>
+                    (ch.publication_status || 'published') === 'published' ||
+                    (ch.publication_status === 'archived' &&
+                      tables.submissions.some((s) => s.challenge_id === ch.id && s.user_id === active.id))
+                );
+              }
+            }
+          }
+        } else if (table === 'lesson_assignments') {
+          const active = readActiveUser();
+          const profile = active ? tables.profiles.find((p) => p.id === active.id) : null;
+          if (!profile || profile.role !== 'admin') {
+            list = list.filter(
+              (a) =>
+                a.publication_status === 'published' ||
+                (active &&
+                  tables.lesson_assignment_submissions.some(
+                    (s) => s.assignment_id === a.id && s.user_id === active.id
+                  ))
+            );
+          }
+        } else if (
+          table === 'lesson_assignment_submissions' ||
+          table === 'lesson_assignment_submission_files'
+        ) {
+          const active = readActiveUser();
+          const profile = active ? tables.profiles.find((p) => p.id === active.id) : null;
+          if (!active) {
+            list = [];
+          } else if (!profile || profile.role !== 'admin') {
+            list = list.filter((r) => r.user_id === active.id);
+          }
+        }
         if (orderBy) {
           const { col, ascending } = orderBy;
           list = list.slice().sort((a, b) => {
@@ -943,13 +1119,26 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
     /**
      * @param {string} fn
      * @param {Record<string, any>} [params]
+     * @returns {Promise<{ data: any; error: any }>}
      */
     async function handleRpc(fn, params = {}) {
       try {
         if (fn === 'get_dashboard') {
           const user = requireActiveUser();
-          const enr = tables.course_enrollments.filter((e) => e.user_id === user.id);
-          const lpDone = tables.lesson_progress.filter((l) => l.user_id === user.id && l.completed);
+          const allEnr = tables.course_enrollments.filter((e) => e.user_id === user.id);
+          const enr = allEnr.filter((e) => {
+            const c = tables.courses.find((x) => x.id === e.course_id);
+            return (c?.publication_status || 'published') === 'published';
+          });
+          const archivedEnr = allEnr.filter((e) => {
+            const c = tables.courses.find((x) => x.id === e.course_id);
+            return c?.publication_status === 'archived';
+          });
+          const lpDone = tables.lesson_progress.filter((l) => {
+            if (l.user_id !== user.id || !l.completed) return false;
+            const c = tables.courses.find((x) => x.id === l.course_id);
+            return (c?.publication_status || 'published') === 'published';
+          });
           const qPassed = tables.quiz_attempts.filter(
             (q) => q.user_id === user.id && q.passed && q.review_status !== 'pending_review'
           );
@@ -976,6 +1165,33 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
               },
               enrolledCourses: enr.map((e) => {
                 const c = tables.courses.find((x) => x.id === e.course_id);
+                const cPhases = tables.phases.filter(
+                  (p) => p.course_id === e.course_id && (p.publication_status || 'published') === 'published'
+                );
+                const cPhaseIds = new Set(cPhases.map((p) => p.id));
+                const cLessons = tables.lessons.filter(
+                  (l) => cPhaseIds.has(l.phase_id) && (l.publication_status || 'published') === 'published'
+                );
+                const cLessonIds = new Set(cLessons.map((l) => l.id));
+                const reqLessons = cLessons.filter((l) => l.is_required !== false);
+                const doneLessons = reqLessons.filter((l) =>
+                  tables.lesson_progress.some((lp) => lp.user_id === user.id && lp.lesson_id === l.id && lp.completed)
+                );
+                const reqAssignments = tables.lesson_assignments.filter(
+                  (la) =>
+                    cLessonIds.has(la.lesson_id) &&
+                    la.publication_status === 'published' &&
+                    la.required !== false &&
+                    !isGrandfatheredLessonAssignment(
+                      { createdAt: la.created_at },
+                      { completionState: e.completion_state, completedAt: e.completed_at }
+                    )
+                );
+                const approvedAssignments = reqAssignments.filter((la) =>
+                  tables.lesson_assignment_submissions.some(
+                    (s) => s.assignment_id === la.id && s.user_id === user.id && s.status === 'approved'
+                  )
+                );
                 return {
                   id: c?.id || e.course_id,
                   slug: c?.slug || '',
@@ -985,11 +1201,53 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
                   difficulty: c?.difficulty || 'Beginner',
                   status: e.status,
                   completionState: e.completion_state || 'in_progress',
-                  progress: { progressPercent: 0, isCompleted: e.status === 'completed' },
+                  progress: {
+                    requiredLessonsCount: reqLessons.length,
+                    completedLessonsCount: doneLessons.length,
+                    requiredLessonAssignmentsCount: reqAssignments.length,
+                    approvedLessonAssignmentsCount: approvedAssignments.length,
+                    progressPercent:
+                      reqLessons.length + reqAssignments.length > 0
+                        ? Math.min(
+                            100,
+                            Math.round(
+                              ((doneLessons.length + approvedAssignments.length) /
+                                (reqLessons.length + reqAssignments.length)) *
+                                100
+                            )
+                          )
+                        : 0,
+                    isCompleted: e.status === 'completed',
+                  },
+                };
+              }),
+              archivedCourses: archivedEnr.map((e) => {
+                const c = tables.courses.find((x) => x.id === e.course_id);
+                const sk = tables.skills.find((s) => s.id === c?.skill_id);
+                const comp = tables.course_completions.find(
+                  (cc) => cc.user_id === user.id && cc.course_id === e.course_id
+                );
+                return {
+                  id: c?.id || e.course_id,
+                  slug: c?.slug || '',
+                  title: c?.title || 'Course',
+                  skillTitle: sk?.title || '',
+                  skillSlug: sk?.slug || '',
+                  difficulty: c?.difficulty || 'Beginner',
+                  status: e.status,
+                  completionState: comp?.completion_state || e.completion_state || 'in_progress',
+                  practicalApproved: Boolean(comp?.practical_approved),
+                  completedAt: comp?.completed_at || e.completed_at || null,
+                  updatedAt: e.updated_at,
+                  publicationStatus: c?.publication_status || 'archived',
                 };
               }),
               skillLevels: tables.user_skills
-                .filter((us) => us.user_id === user.id)
+                .filter((us) => {
+                  if (us.user_id !== user.id) return false;
+                  const sk = tables.skills.find((s) => s.id === us.skill_id);
+                  return (sk?.publication_status || 'published') === 'published';
+                })
                 .map((us) => {
                   const sk = tables.skills.find((s) => s.id === us.skill_id);
                   return {
@@ -998,6 +1256,24 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
                     title: sk?.title || '',
                     category: sk?.category || '',
                     level: us.level,
+                  };
+                }),
+              archivedSkillLevels: tables.user_skills
+                .filter((us) => {
+                  if (us.user_id !== user.id) return false;
+                  const sk = tables.skills.find((s) => s.id === us.skill_id);
+                  return sk?.publication_status === 'archived';
+                })
+                .map((us) => {
+                  const sk = tables.skills.find((s) => s.id === us.skill_id);
+                  return {
+                    skillId: us.skill_id,
+                    slug: sk?.slug || '',
+                    title: sk?.title || '',
+                    category: sk?.category || '',
+                    level: us.level,
+                    updatedAt: us.updated_at,
+                    publicationStatus: sk?.publication_status || 'archived',
                   };
                 }),
             },
@@ -1041,6 +1317,187 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           return { data: existing, error: null };
         }
 
+        if (fn === 'can_access_lesson') {
+          const user = readActiveUser();
+          if (!user) {
+            return {
+              data: {
+                allowed: false,
+                reason: 'authentication_required',
+                courseId: null,
+                blockingLessonId: null,
+                blockingLessonTitle: null,
+                blockingPhaseId: null,
+                blockingAssignmentIds: [],
+                unapprovedCurrentAssignmentIds: [],
+              },
+              error: null,
+            };
+          }
+          const profile = tables.profiles.find((p) => p.id === user.id);
+          if (!profile || profile.account_status !== 'active') {
+            return {
+              data: {
+                allowed: false,
+                reason: 'account_inactive',
+                courseId: null,
+                blockingLessonId: null,
+                blockingLessonTitle: null,
+                blockingPhaseId: null,
+                blockingAssignmentIds: [],
+                unapprovedCurrentAssignmentIds: [],
+              },
+              error: null,
+            };
+          }
+          const les = tables.lessons.find((l) => l.id === params.p_lesson_id);
+          if (!les) {
+            return {
+              data: {
+                allowed: false,
+                reason: 'lesson_not_found',
+                courseId: null,
+                blockingLessonId: null,
+                blockingLessonTitle: null,
+                blockingPhaseId: null,
+                blockingAssignmentIds: [],
+                unapprovedCurrentAssignmentIds: [],
+              },
+              error: null,
+            };
+          }
+          const ph = tables.phases.find((p) => p.id === les.phase_id);
+          const course = ph ? tables.courses.find((c) => c.id === ph.course_id) : null;
+          if (profile.role === 'admin') {
+            return {
+              data: {
+                allowed: true,
+                reason: 'admin',
+                courseId: course?.id || null,
+                blockingLessonId: null,
+                blockingLessonTitle: null,
+                blockingPhaseId: null,
+                blockingAssignmentIds: [],
+                unapprovedCurrentAssignmentIds: [],
+              },
+              error: null,
+            };
+          }
+          if (
+            (les.publication_status || 'published') !== 'published' ||
+            (ph?.publication_status || 'published') !== 'published' ||
+            (course?.publication_status || 'published') !== 'published'
+          ) {
+            return {
+              data: {
+                allowed: false,
+                reason: 'lesson_unpublished',
+                courseId: course?.id || null,
+                blockingLessonId: null,
+                blockingLessonTitle: null,
+                blockingPhaseId: null,
+                blockingAssignmentIds: [],
+                unapprovedCurrentAssignmentIds: [],
+              },
+              error: null,
+            };
+          }
+          const enr = tables.course_enrollments.find(
+            (e) =>
+              e.user_id === user.id &&
+              e.course_id === course?.id &&
+              ['active', 'completed'].includes(e.status)
+          );
+          if (!enr) {
+            return {
+              data: {
+                allowed: false,
+                reason: 'enrollment_required',
+                courseId: course?.id || null,
+                blockingLessonId: null,
+                blockingLessonTitle: null,
+                blockingPhaseId: null,
+                blockingAssignmentIds: [],
+                unapprovedCurrentAssignmentIds: [],
+              },
+              error: null,
+            };
+          }
+          const orderedPhases = tables.phases
+            .filter((p) => p.course_id === course?.id && (p.publication_status || 'published') === 'published')
+            .slice()
+            .sort((a, b) => Number(a.position || 0) - Number(b.position || 0) || String(a.id).localeCompare(String(b.id)));
+          const orderedLessons = orderedPhases.flatMap((p) =>
+            tables.lessons
+              .filter((l) => l.phase_id === p.id && (l.publication_status || 'published') === 'published')
+              .slice()
+              .sort((a, b) => Number(a.position || 0) - Number(b.position || 0) || String(a.id).localeCompare(String(b.id)))
+              .map((l) => ({ lesson: l, phase: p }))
+          );
+          const targetIdx = orderedLessons.findIndex((x) => x.lesson.id === les.id);
+          for (let i = 0; i < targetIdx; i += 1) {
+            const prior = orderedLessons[i];
+            const unapproved = tables.lesson_assignments
+              .filter(
+                (a) =>
+                  a.lesson_id === prior.lesson.id &&
+                  a.publication_status === 'published' &&
+                  a.required !== false &&
+                  !isGrandfatheredLessonAssignment(
+                    { createdAt: a.created_at },
+                    { completionState: enr.completion_state, completedAt: enr.completed_at }
+                  ) &&
+                  !tables.lesson_assignment_submissions.some(
+                    (s) => s.assignment_id === a.id && s.user_id === user.id && s.status === 'approved'
+                  )
+              )
+              .map((a) => a.id);
+            if (unapproved.length > 0) {
+              return {
+                data: {
+                  allowed: false,
+                  reason: 'prior_assignment_unapproved',
+                  courseId: course?.id || null,
+                  blockingLessonId: prior.lesson.id,
+                  blockingLessonTitle: prior.lesson.title,
+                  blockingPhaseId: prior.phase.id,
+                  blockingAssignmentIds: unapproved,
+                  unapprovedCurrentAssignmentIds: [],
+                },
+                error: null,
+              };
+            }
+          }
+          const currentUnapproved = tables.lesson_assignments
+            .filter(
+              (a) =>
+                a.lesson_id === les.id &&
+                a.publication_status === 'published' &&
+                a.required !== false &&
+                !isGrandfatheredLessonAssignment(
+                  { createdAt: a.created_at },
+                  { completionState: enr.completion_state, completedAt: enr.completed_at }
+                ) &&
+                !tables.lesson_assignment_submissions.some(
+                  (s) => s.assignment_id === a.id && s.user_id === user.id && s.status === 'approved'
+                )
+            )
+            .map((a) => a.id);
+          return {
+            data: {
+              allowed: true,
+              reason: 'ok',
+              courseId: course?.id || null,
+              blockingLessonId: null,
+              blockingLessonTitle: null,
+              blockingPhaseId: null,
+              blockingAssignmentIds: [],
+              unapprovedCurrentAssignmentIds: currentUnapproved,
+            },
+            error: null,
+          };
+        }
+
         if (fn === 'set_lesson_completion') {
           const user = requireActiveUser();
           const les = tables.lessons.find((l) => l.id === params.p_lesson_id);
@@ -1055,6 +1512,35 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
               data: null,
               error: { message: 'Active course enrollment required before recording lesson progress.' },
             };
+          }
+          const accessRes = await handleRpc('can_access_lesson', { p_lesson_id: les.id });
+          if (!accessRes.data?.allowed) {
+            return {
+              data: null,
+              error: {
+                message: 'Access to this lesson is locked until prerequisite required lesson assignments are approved',
+              },
+            };
+          }
+          if (params.p_completed) {
+            const hasUnapprovedRequired = tables.lesson_assignments.some(
+              (a) =>
+                a.lesson_id === les.id &&
+                a.publication_status === 'published' &&
+                a.required !== false &&
+                !tables.lesson_assignment_submissions.some(
+                  (s) => s.assignment_id === a.id && s.user_id === user.id && s.status === 'approved'
+                )
+            );
+            if (hasUnapprovedRequired) {
+              return {
+                data: null,
+                error: {
+                  message:
+                    'Complete and earn approval for all required lesson assignments before marking this lesson complete',
+                },
+              };
+            }
           }
           let entry = tables.lesson_progress.find(
             (lp) => lp.user_id === user.id && lp.lesson_id === les.id
@@ -1120,6 +1606,16 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
         if (fn === 'save_lesson_notes') {
           const user = requireActiveUser();
           const les = tables.lessons.find((l) => l.id === params.p_lesson_id);
+          if (!les) return { data: null, error: { message: 'Published lesson not found' } };
+          const accessRes = await handleRpc('can_access_lesson', { p_lesson_id: les.id });
+          if (!accessRes.data?.allowed) {
+            return {
+              data: null,
+              error: {
+                message: 'Access to this lesson is locked until prerequisite required lesson assignments are approved',
+              },
+            };
+          }
           const ph = les ? tables.phases.find((p) => p.id === les.phase_id) : null;
           let entry = tables.lesson_progress.find(
             (lp) => lp.user_id === user.id && lp.lesson_id === params.p_lesson_id
@@ -1152,6 +1648,19 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
               !s.completed_attempt_id
           );
           if (!session) return { data: null, error: { message: 'Active quiz session not found.' } };
+          const quiz = tables.quizzes.find((q) => q.id === session.quiz_id);
+          if (quiz?.lesson_id) {
+            const accessRes = await handleRpc('can_access_lesson', { p_lesson_id: quiz.lesson_id });
+            if (!accessRes.data?.allowed) {
+              return {
+                data: null,
+                error: {
+                  message:
+                    'Access to this lesson assessment is locked until prerequisite required lesson assignments are approved',
+                },
+              };
+            }
+          }
           session.draft_answers = params.p_answers || {};
           return {
             data: { sessionId: session.id, savedAt: new Date().toISOString() },
@@ -1164,6 +1673,18 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           const quiz = tables.quizzes.find((q) => q.id === params.p_quiz_id);
           if (!quiz || (quiz.publication_status || 'published') !== 'published') {
             return { data: null, error: { message: 'Assessment not found.' } };
+          }
+          if (quiz.lesson_id) {
+            const accessRes = await handleRpc('can_access_lesson', { p_lesson_id: quiz.lesson_id });
+            if (!accessRes.data?.allowed) {
+              return {
+                data: null,
+                error: {
+                  message:
+                    'Access to this lesson assessment is locked until prerequisite required lesson assignments are approved',
+                },
+              };
+            }
           }
 
           if (params.p_force_new) {
@@ -1229,24 +1750,61 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
             quiz.question_count && Number(quiz.question_count) > 0
               ? Math.min(pubQuestions.length, Number(quiz.question_count))
               : pubQuestions.length;
-          const selected = pubQuestions.slice(0, targetCount);
-          const questionOrder = selected.map((q) => q.id);
+          const priorIds = new Set(
+            tables.quiz_attempts
+              .filter((a) => a.user_id === user.id && a.quiz_id === quiz.id)
+              .flatMap((a) => Object.keys(a.answers || {}))
+          );
+          const rowById = new Map(pubQuestions.map((q) => [String(q.id), q]));
+          const selected =
+            quiz.shuffle_questions || (quiz.question_count != null && Number(quiz.question_count) > 0)
+              ? selectAttemptQuestions({
+                  publishedQuestions: pubQuestions.map((q) => ({
+                    id: q.id,
+                    position: q.position,
+                    questionType: q.question_type || 'multiple_choice',
+                    difficulty: q.difficulty || 'medium',
+                    marks: Number(q.marks || 1),
+                    prompt: q.prompt,
+                    contextText: q.context_text || '',
+                    options: Array.isArray(q.options) ? q.options : [],
+                    publicationStatus: q.publication_status || 'published',
+                  })),
+                  targetCount,
+                  priorAttemptQuestionIds: priorIds,
+                }).map((sq) => rowById.get(String(sq.id))).filter(Boolean)
+              : pubQuestions.slice(0, targetCount);
+          const questionOrder = selected.map((q) => /** @type {Record<string, any>} */ (q).id);
           /** @type {Record<string, number[]>} */
           const optionOrders = {};
-          const questionsPayload = selected.map((q, idx) => {
-            const opts = Array.isArray(q.options) ? q.options.slice() : [];
-            if (opts.length > 1 && quiz.shuffle_questions && ['multiple_choice', 'multiple_select', 'scenario', 'case_study', 'ordering'].includes(q.question_type || 'multiple_choice')) {
-              optionOrders[q.id] = opts.map((/** @type {unknown} */ _, /** @type {number} */ i) => i);
+          const questionsPayload = selected.map((rawQ, idx) => {
+            const q = /** @type {Record<string, any>} */ (rawQ);
+            const rawOpts = Array.isArray(q.options) ? q.options.slice() : [];
+            const qType = q.question_type || 'multiple_choice';
+            let presentedOpts = rawOpts;
+            if (
+              rawOpts.length > 1 &&
+              quiz.shuffle_questions &&
+              ['multiple_choice', 'multiple_select', 'scenario', 'case_study', 'ordering'].includes(qType)
+            ) {
+              const shuffled = shuffleQuestionOptions({
+                id: q.id,
+                prompt: q.prompt,
+                questionType: qType,
+                options: rawOpts,
+              });
+              optionOrders[q.id] = shuffled.optionOrder;
+              presentedOpts = shuffled.options;
             }
             return {
               id: q.id,
               position: idx + 1,
-              questionType: q.question_type || 'multiple_choice',
+              questionType: qType,
               difficulty: q.difficulty || 'medium',
               marks: Number(q.marks || 1),
               prompt: q.prompt,
               contextText: q.context_text || '',
-              options: opts,
+              options: presentedOpts,
             };
           });
           const durationSeconds =
@@ -1291,6 +1849,18 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           const quiz = tables.quizzes.find((q) => q.id === params.p_quiz_id);
           if (!quiz || (quiz.publication_status || 'published') !== 'published') {
             return { data: null, error: { message: 'Assessment not found.' } };
+          }
+          if (quiz.lesson_id) {
+            const accessRes = await handleRpc('can_access_lesson', { p_lesson_id: quiz.lesson_id });
+            if (!accessRes.data?.allowed) {
+              return {
+                data: null,
+                error: {
+                  message:
+                    'Access to this lesson assessment is locked until prerequisite required lesson assignments are approved',
+                },
+              };
+            }
           }
           if (quiz.course_id) {
             const enr = tables.course_enrollments.find(
@@ -1600,6 +2170,9 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
             return { data: structuredClone(sameKey), error: null };
           }
           const ch = tables.challenges.find((c) => c.id === params.p_challenge_id);
+          if (!ch || (ch.publication_status || 'published') !== 'published') {
+            return { data: null, error: { message: 'Challenge is not currently published' } };
+          }
           const sub = {
             id: nextId('sub'),
             user_id: user.id,
@@ -1944,6 +2517,756 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           return { data: target, error: null };
         }
 
+        if (fn === 'admin_upsert_lesson_assignment') {
+          const { user } = requireActiveAdmin();
+          const p = params.p_payload || {};
+          const lessonId = p.lessonId || p.lesson_id || '';
+          const lesson = tables.lessons.find((l) => l.id === lessonId);
+          if (!lesson) return { data: null, error: { message: 'Target lesson not found' } };
+          const cfgCheck = validateLessonAssignmentConfig(p);
+          if (!cfgCheck.valid) {
+            return {
+              data: null,
+              error: { message: Object.values(cfgCheck.errors || {}).join('; ') || 'Invalid lesson assignment config' },
+            };
+          }
+          const rubric = Array.isArray(p.rubric) ? structuredClone(p.rubric) : [];
+          const maxScore =
+            rubric.length > 0
+              ? rubric.reduce((/** @type {number} */ sum, /** @type {any} */ r) => sum + Number(r.maxPoints || 5), 0)
+              : Number(p.maxScore ?? p.max_score ?? 20);
+          const nowIso = new Date().toISOString();
+
+          if (p.id) {
+            const existing = tables.lesson_assignments.find((a) => a.id === p.id);
+            if (!existing) return { data: null, error: { message: 'Lesson assignment not found' } };
+            if (existing.lesson_id !== lessonId) {
+              return { data: null, error: { message: 'Cannot move an existing lesson assignment to another lesson' } };
+            }
+            Object.assign(existing, {
+              position: Math.max(1, Number(p.position ?? existing.position ?? 1)),
+              title: String(p.title || '').trim(),
+              instructions: String(p.instructions || '').trim(),
+              expected_deliverables: Array.isArray(p.expectedDeliverables ?? p.expected_deliverables)
+                ? (p.expectedDeliverables ?? p.expected_deliverables).map(String)
+                : [],
+              learner_guidance: String(p.learnerGuidance ?? p.learner_guidance ?? '').trim(),
+              required: p.required !== false,
+              publication_status: String(p.publicationStatus ?? p.publication_status ?? 'draft'),
+              allow_text: p.allowText !== undefined ? Boolean(p.allowText) : Boolean(p.allow_text ?? true),
+              allow_files: p.allowFiles !== undefined ? Boolean(p.allowFiles) : Boolean(p.allow_files ?? false),
+              allow_links: p.allowLinks !== undefined ? Boolean(p.allowLinks) : Boolean(p.allow_links ?? false),
+              require_explanation:
+                p.requireExplanation !== undefined
+                  ? Boolean(p.requireExplanation)
+                  : Boolean(p.require_explanation ?? false),
+              allowed_mime_types: Array.isArray(p.allowedMimeTypes ?? p.allowed_mime_types)
+                ? (p.allowedMimeTypes ?? p.allowed_mime_types).map(String)
+                : [],
+              allowed_extensions: Array.isArray(p.allowedExtensions ?? p.allowed_extensions)
+                ? (p.allowedExtensions ?? p.allowed_extensions).map(String)
+                : [],
+              max_file_size_bytes: Number(p.maxFileSizeBytes ?? p.max_file_size_bytes ?? 26214400),
+              max_attachments: Number(p.maxAttachments ?? p.max_attachments ?? 5),
+              min_text_length: Math.max(0, Number(p.minTextLength ?? p.min_text_length ?? 20)),
+              max_text_length: Number(p.maxTextLength ?? p.max_text_length ?? 20000),
+              max_score: maxScore,
+              rubric,
+              due_at: p.dueAt || p.due_at || null,
+              version_number: Number(existing.version_number || 1) + 1,
+              updated_by: user.id,
+              updated_at: nowIso,
+            });
+            return { data: structuredClone(existing), error: null };
+          }
+
+          const existingForLesson = tables.lesson_assignments.filter((a) => a.lesson_id === lessonId);
+          const nextPos = existingForLesson.reduce((m, a) => Math.max(m, Number(a.position || 0)), 0) + 1;
+          const row = {
+            id: nextId('la'),
+            lesson_id: lessonId,
+            position: nextPos,
+            title: String(p.title || '').trim(),
+            instructions: String(p.instructions || '').trim(),
+            expected_deliverables: Array.isArray(p.expectedDeliverables ?? p.expected_deliverables)
+              ? (p.expectedDeliverables ?? p.expected_deliverables).map(String)
+              : [],
+            learner_guidance: String(p.learnerGuidance ?? p.learner_guidance ?? '').trim(),
+            required: p.required !== false,
+            publication_status: String(p.publicationStatus ?? p.publication_status ?? 'draft'),
+            allow_text: p.allowText !== undefined ? Boolean(p.allowText) : Boolean(p.allow_text ?? true),
+            allow_files: p.allowFiles !== undefined ? Boolean(p.allowFiles) : Boolean(p.allow_files ?? false),
+            allow_links: p.allowLinks !== undefined ? Boolean(p.allowLinks) : Boolean(p.allow_links ?? false),
+            require_explanation:
+              p.requireExplanation !== undefined
+                ? Boolean(p.requireExplanation)
+                : Boolean(p.require_explanation ?? false),
+            allowed_mime_types: Array.isArray(p.allowedMimeTypes ?? p.allowed_mime_types)
+              ? (p.allowedMimeTypes ?? p.allowed_mime_types).map(String)
+              : [],
+            allowed_extensions: Array.isArray(p.allowedExtensions ?? p.allowed_extensions)
+              ? (p.allowedExtensions ?? p.allowed_extensions).map(String)
+              : [],
+            max_file_size_bytes: Number(p.maxFileSizeBytes ?? p.max_file_size_bytes ?? 26214400),
+            max_attachments: Number(p.maxAttachments ?? p.max_attachments ?? 5),
+            min_text_length: Math.max(0, Number(p.minTextLength ?? p.min_text_length ?? 20)),
+            max_text_length: Number(p.maxTextLength ?? p.max_text_length ?? 20000),
+            max_score: maxScore,
+            rubric,
+            due_at: p.dueAt || p.due_at || null,
+            version_number: 1,
+            created_by: user.id,
+            updated_by: user.id,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          tables.lesson_assignments.push(row);
+          return { data: structuredClone(row), error: null };
+        }
+
+        if (fn === 'admin_delete_or_archive_lesson_assignment') {
+          const { user } = requireActiveAdmin();
+          const idx = tables.lesson_assignments.findIndex((a) => a.id === params.p_assignment_id);
+          if (idx < 0) return { data: null, error: { message: 'Lesson assignment not found' } };
+          const hasSubs = tables.lesson_assignment_submissions.some(
+            (s) => s.assignment_id === params.p_assignment_id
+          );
+          if (hasSubs) {
+            tables.lesson_assignments[idx].publication_status = 'archived';
+            tables.lesson_assignments[idx].updated_by = user.id;
+            tables.lesson_assignments[idx].updated_at = new Date().toISOString();
+            return { data: { action: 'archived', id: params.p_assignment_id }, error: null };
+          }
+          tables.lesson_assignments.splice(idx, 1);
+          return { data: { action: 'deleted', id: params.p_assignment_id }, error: null };
+        }
+
+        if (fn === 'save_lesson_assignment_draft') {
+          const user = requireActiveUser();
+          const profile = tables.profiles.find((p) => p.id === user.id);
+          if (!profile || profile.account_status !== 'active' || profile.role === 'admin') {
+            return { data: null, error: { message: 'Active learner authentication required' } };
+          }
+          const p = params.p_payload || {};
+          const assignmentId = p.assignmentId || p.assignment_id || '';
+          const a = tables.lesson_assignments.find(
+            (x) => x.id === assignmentId && x.publication_status === 'published'
+          );
+          if (!a) return { data: null, error: { message: 'Published lesson assignment not found' } };
+          const les = tables.lessons.find((l) => l.id === a.lesson_id);
+          const ph = les ? tables.phases.find((x) => x.id === les.phase_id) : null;
+          const accessRes = await handleRpc('can_access_lesson', { p_lesson_id: a.lesson_id });
+          if (!accessRes.data?.allowed) {
+            return {
+              data: null,
+              error: {
+                message: 'Access to this lesson is locked until prerequisite required lesson assignments are approved',
+              },
+            };
+          }
+          const responseText = String(p.responseText ?? p.response_text ?? '');
+          const links = Array.isArray(p.externalLinks ?? p.external_links)
+            ? (p.externalLinks ?? p.external_links).map((/** @type {any} */ l) => String(l).trim()).filter(Boolean)
+            : [];
+          const explanation = String(p.explanation ?? '').trim();
+          if (responseText.length > 0 && !a.allow_text) {
+            return { data: null, error: { message: 'Written text responses are not enabled for this assignment' } };
+          }
+          if (responseText.length > Number(a.max_text_length || 20000)) {
+            return { data: null, error: { message: 'Written response exceeds maximum length' } };
+          }
+          if (links.length > 0 && !a.allow_links) {
+            return { data: null, error: { message: 'External links are not enabled for this assignment' } };
+          }
+          for (const lk of links) {
+            if (!/^https?:\/\//i.test(lk)) {
+              return { data: null, error: { message: 'Every external link must begin with https:// or http://' } };
+            }
+          }
+          let draft = tables.lesson_assignment_submissions.find(
+            (s) => s.assignment_id === a.id && s.user_id === user.id && s.status === 'draft'
+          );
+          const nowIso = new Date().toISOString();
+          if (!draft) {
+            draft = {
+              id: nextId('las'),
+              assignment_id: a.id,
+              user_id: user.id,
+              course_id: ph?.course_id || '',
+              lesson_id: a.lesson_id,
+              version_number: 0,
+              status: 'draft',
+              response_text: responseText,
+              external_links: links,
+              explanation,
+              assignment_snapshot: {},
+              rubric_scores: {},
+              score_total: null,
+              score_max: null,
+              feedback: '',
+              reviewed_by: null,
+              reviewed_at: null,
+              decision_at: null,
+              submitted_at: null,
+              idempotency_key: null,
+              created_at: nowIso,
+              updated_at: nowIso,
+            };
+            tables.lesson_assignment_submissions.push(draft);
+          } else {
+            draft.response_text = responseText;
+            draft.external_links = links;
+            draft.explanation = explanation;
+            draft.updated_at = nowIso;
+          }
+          const files = tables.lesson_assignment_submission_files.filter((f) => f.submission_id === draft.id);
+          return { data: { submission: structuredClone(draft), files: structuredClone(files) }, error: null };
+        }
+
+        if (fn === 'attach_lesson_assignment_file') {
+          const user = requireActiveUser();
+          const profile = tables.profiles.find((p) => p.id === user.id);
+          if (!profile || profile.account_status !== 'active' || profile.role === 'admin') {
+            return { data: null, error: { message: 'Active learner authentication required' } };
+          }
+          const p = params.p_payload || {};
+          const assignmentId = p.assignmentId || p.assignment_id || '';
+          const storagePath = String(p.storagePath || p.storage_path || '').trim();
+          const a = tables.lesson_assignments.find(
+            (x) => x.id === assignmentId && x.publication_status === 'published'
+          );
+          if (!a) return { data: null, error: { message: 'Published lesson assignment not found' } };
+          if (!a.allow_files) {
+            return { data: null, error: { message: 'File attachments are not enabled for this assignment' } };
+          }
+          const les = tables.lessons.find((l) => l.id === a.lesson_id);
+          const ph = les ? tables.phases.find((x) => x.id === les.phase_id) : null;
+          const accessRes = await handleRpc('can_access_lesson', { p_lesson_id: a.lesson_id });
+          if (!accessRes.data?.allowed) {
+            return {
+              data: null,
+              error: {
+                message: 'Access to this lesson is locked until prerequisite required lesson assignments are approved',
+              },
+            };
+          }
+          const parts = storagePath.split('/');
+          if (
+            storagePath.includes('..') ||
+            storagePath.startsWith('/') ||
+            parts[0] !== user.id ||
+            parts[1] !== 'lesson-assignments' ||
+            parts.length < 4
+          ) {
+            return { data: null, error: { message: 'Invalid learner-scoped lesson assignment storage path' } };
+          }
+          const storedObj = evidenceStorage.get(storagePath);
+          if (!storedObj) {
+            return { data: null, error: { message: 'Uploaded file not found in private evidence storage' } };
+          }
+          if (storedObj.owner && storedObj.owner !== user.id) {
+            return { data: null, error: { message: 'Uploaded file is not owned by the current learner' } };
+          }
+          const ext = storagePath.split('.').pop()?.toLowerCase() || '';
+          if (!ext || !EVIDENCE_ALLOWED_EXTENSIONS.includes(ext)) {
+            return { data: null, error: { message: `File extension ".${ext}" is not permitted by storage policy` } };
+          }
+          if (Array.isArray(a.allowed_extensions) && a.allowed_extensions.length > 0) {
+            const allowedExts = a.allowed_extensions.map((/** @type {any} */ e) => String(e).toLowerCase());
+            if (!allowedExts.includes(ext)) {
+              return { data: null, error: { message: `File extension ".${ext}" is not permitted for this assignment` } };
+            }
+          }
+          const sizeBytes = Number(storedObj.size || p.fileSizeBytes || p.file_size_bytes || 0);
+          if (sizeBytes <= 0 || sizeBytes > Number(a.max_file_size_bytes || 26214400)) {
+            return { data: null, error: { message: 'Uploaded file exceeds the maximum allowed size' } };
+          }
+          const mime = String(storedObj.type || p.mimeType || '').toLowerCase();
+          if (mime && !EVIDENCE_ALLOWED_MIME_TYPES.includes(mime)) {
+            return { data: null, error: { message: `File MIME type "${mime}" is not permitted` } };
+          }
+          if (Array.isArray(a.allowed_mime_types) && a.allowed_mime_types.length > 0) {
+            const allowedMimes = a.allowed_mime_types.map((/** @type {any} */ m) => String(m).toLowerCase());
+            if (!mime || !allowedMimes.includes(mime)) {
+              return { data: null, error: { message: `File MIME type "${mime || 'unknown'}" is not permitted for this assignment` } };
+            }
+          }
+          let draft = tables.lesson_assignment_submissions.find(
+            (s) => s.assignment_id === a.id && s.user_id === user.id && s.status === 'draft'
+          );
+          const nowIso = new Date().toISOString();
+          if (!draft) {
+            draft = {
+              id: nextId('las'),
+              assignment_id: a.id,
+              user_id: user.id,
+              course_id: ph?.course_id || '',
+              lesson_id: a.lesson_id,
+              version_number: 0,
+              status: 'draft',
+              response_text: '',
+              external_links: [],
+              explanation: '',
+              assignment_snapshot: {},
+              rubric_scores: {},
+              score_total: null,
+              score_max: null,
+              feedback: '',
+              reviewed_by: null,
+              reviewed_at: null,
+              decision_at: null,
+              submitted_at: null,
+              idempotency_key: null,
+              created_at: nowIso,
+              updated_at: nowIso,
+            };
+            tables.lesson_assignment_submissions.push(draft);
+          }
+          const currentFiles = tables.lesson_assignment_submission_files.filter(
+            (f) => f.submission_id === draft.id
+          );
+          if (currentFiles.length >= Number(a.max_attachments || 5)) {
+            return {
+              data: null,
+              error: { message: `Maximum attachment count (${a.max_attachments}) reached for this assignment` },
+            };
+          }
+          if (tables.lesson_assignment_submission_files.some((f) => f.storage_path === storagePath)) {
+            return { data: null, error: { message: 'Uploaded file path is already attached to a submission' } };
+          }
+          const fRow = {
+            id: nextId('laf'),
+            submission_id: draft.id,
+            assignment_id: a.id,
+            user_id: user.id,
+            storage_bucket: 'evidence',
+            storage_path: storagePath,
+            original_filename: String(p.originalFilename || parts[parts.length - 1]),
+            safe_filename: String(p.safeFilename || parts[parts.length - 1]),
+            detected_mime_type: mime,
+            file_size_bytes: sizeBytes,
+            checksum: String(p.checksum || ''),
+            uploaded_at: nowIso,
+          };
+          tables.lesson_assignment_submission_files.push(fRow);
+          return { data: structuredClone(fRow), error: null };
+        }
+
+        if (fn === 'remove_lesson_assignment_draft_file') {
+          const user = requireActiveUser();
+          const fIdx = tables.lesson_assignment_submission_files.findIndex(
+            (f) => f.id === params.p_file_id && f.user_id === user.id
+          );
+          if (fIdx < 0) return { data: null, error: { message: 'Draft attachment not found' } };
+          const fRow = tables.lesson_assignment_submission_files[fIdx];
+          const sub = tables.lesson_assignment_submissions.find((s) => s.id === fRow.submission_id);
+          if (!sub || sub.status !== 'draft') {
+            return { data: null, error: { message: 'Submitted files cannot be removed' } };
+          }
+          tables.lesson_assignment_submission_files.splice(fIdx, 1);
+          return { data: true, error: null };
+        }
+
+        if (fn === 'submit_lesson_assignment') {
+          const user = requireActiveUser();
+          const profile = tables.profiles.find((p) => p.id === user.id);
+          if (!profile || profile.account_status !== 'active' || profile.role === 'admin') {
+            return { data: null, error: { message: 'Active learner authentication required' } };
+          }
+          const p = params.p_payload || {};
+          const assignmentId = p.assignmentId || p.assignment_id || '';
+          const idem = String(p.idempotencyKey || p.idempotency_key || '').trim() || null;
+          if (idem) {
+            const existing = tables.lesson_assignment_submissions.find(
+              (s) => s.user_id === user.id && s.idempotency_key === idem
+            );
+            if (existing) {
+              if (existing.assignment_id !== assignmentId) {
+                return {
+                  data: null,
+                  error: { message: 'Idempotency key already used for a different lesson assignment' },
+                };
+              }
+              const files = tables.lesson_assignment_submission_files.filter((f) => f.submission_id === existing.id);
+              return { data: { submission: structuredClone(existing), files: structuredClone(files) }, error: null };
+            }
+          }
+          const a = tables.lesson_assignments.find(
+            (x) => x.id === assignmentId && x.publication_status === 'published'
+          );
+          if (!a) return { data: null, error: { message: 'Published lesson assignment not found' } };
+          const les = tables.lessons.find((l) => l.id === a.lesson_id);
+          const ph = les ? tables.phases.find((x) => x.id === les.phase_id) : null;
+          const accessRes = await handleRpc('can_access_lesson', { p_lesson_id: a.lesson_id });
+          if (!accessRes.data?.allowed) {
+            return {
+              data: null,
+              error: {
+                message: 'Access to this lesson is locked until prerequisite required lesson assignments are approved',
+              },
+            };
+          }
+          const nonDrafts = tables.lesson_assignment_submissions
+            .filter((s) => s.assignment_id === a.id && s.user_id === user.id && s.status !== 'draft')
+            .sort((x, y) => Number(y.version_number) - Number(x.version_number));
+          const latest = nonDrafts[0] || null;
+          if (latest?.status === 'submitted') {
+            return { data: null, error: { message: 'A submitted version is already awaiting administrator review' } };
+          }
+          if (latest?.status === 'approved') {
+            return { data: null, error: { message: 'This assignment has already been approved' } };
+          }
+          const nextVer = latest ? Number(latest.version_number) + 1 : 1;
+          const draft = tables.lesson_assignment_submissions.find(
+            (s) => s.assignment_id === a.id && s.user_id === user.id && s.status === 'draft'
+          );
+          const responseText =
+            p.responseText !== undefined || p.response_text !== undefined
+              ? String(p.responseText ?? p.response_text ?? '')
+              : String(draft?.response_text ?? '');
+          const rawLinks =
+            p.externalLinks !== undefined || p.external_links !== undefined
+              ? p.externalLinks ?? p.external_links
+              : draft?.external_links || [];
+          const cleanLinks = Array.isArray(rawLinks)
+            ? rawLinks.map((l) => String(l).trim()).filter(Boolean)
+            : [];
+          const explanation = String(
+            p.explanation !== undefined ? p.explanation : draft?.explanation ?? ''
+          ).trim();
+
+          if (responseText.trim().length > 0 && !a.allow_text) {
+            return { data: null, error: { message: 'Written text responses are not enabled for this assignment' } };
+          }
+          if (responseText.length > Number(a.max_text_length || 20000)) {
+            return { data: null, error: { message: 'Written response exceeds maximum length' } };
+          }
+          if (cleanLinks.length > 0 && !a.allow_links) {
+            return { data: null, error: { message: 'External links are not enabled for this assignment' } };
+          }
+          for (const lk of cleanLinks) {
+            if (!/^https?:\/\//i.test(lk)) {
+              return { data: null, error: { message: 'Every external link must begin with https:// or http://' } };
+            }
+          }
+          const draftFiles = draft
+            ? tables.lesson_assignment_submission_files.filter((f) => f.submission_id === draft.id)
+            : [];
+          if (draftFiles.length > 0 && !a.allow_files) {
+            return { data: null, error: { message: 'File attachments are not enabled for this assignment' } };
+          }
+          const hasText = a.allow_text && responseText.trim().length > 0;
+          if (hasText && responseText.trim().length < Number(a.min_text_length || 0)) {
+            return {
+              data: null,
+              error: { message: `Written response must be at least ${a.min_text_length} characters` },
+            };
+          }
+          const hasFiles = a.allow_files && draftFiles.length > 0;
+          const hasLinks = a.allow_links && cleanLinks.length > 0;
+          if (!hasText && !hasFiles && !hasLinks) {
+            return { data: null, error: { message: 'Provide at least one enabled deliverable before submitting' } };
+          }
+          if (a.require_explanation && explanation.length < 20) {
+            return {
+              data: null,
+              error: { message: 'Explanation note must be at least 20 characters for this assignment' },
+            };
+          }
+          const nowIso = new Date().toISOString();
+          const created = {
+            id: nextId('las'),
+            assignment_id: a.id,
+            user_id: user.id,
+            course_id: ph?.course_id || '',
+            lesson_id: a.lesson_id,
+            version_number: nextVer,
+            status: 'submitted',
+            response_text: responseText,
+            external_links: cleanLinks,
+            explanation,
+            assignment_snapshot: {
+              assignmentId: a.id,
+              versionNumber: a.version_number,
+              title: a.title,
+              instructions: a.instructions,
+              expectedDeliverables: structuredClone(a.expected_deliverables || []),
+              learnerGuidance: a.learner_guidance,
+              required: a.required,
+              allowText: a.allow_text,
+              allowFiles: a.allow_files,
+              allowLinks: a.allow_links,
+              requireExplanation: a.require_explanation,
+              maxScore: a.max_score,
+              rubric: structuredClone(a.rubric || []),
+              dueAt: a.due_at || null,
+            },
+            rubric_scores: {},
+            score_total: null,
+            score_max: a.max_score,
+            feedback: '',
+            reviewed_by: null,
+            reviewed_at: null,
+            decision_at: null,
+            submitted_at: nowIso,
+            idempotency_key: idem,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          tables.lesson_assignment_submissions.push(created);
+          if (draft) {
+            draftFiles.forEach((f) => {
+              f.submission_id = created.id;
+            });
+            const dIdx = tables.lesson_assignment_submissions.findIndex((s) => s.id === draft.id);
+            if (dIdx >= 0) tables.lesson_assignment_submissions.splice(dIdx, 1);
+          }
+          return {
+            data: { submission: structuredClone(created), files: structuredClone(draftFiles) },
+            error: null,
+          };
+        }
+
+        if (fn === 'admin_list_lesson_assignment_submissions') {
+          requireActiveAdmin();
+          const f = params.p_filters || {};
+          const page = Math.max(1, Number(f.page || 1));
+          const pageSize = Math.min(100, Math.max(1, Number(f.pageSize || 20)));
+          const search = String(f.search || '').trim().toLowerCase();
+          const rows = tables.lesson_assignment_submissions
+            .filter((s) => s.status !== 'draft')
+            .map((s) => {
+              const a = tables.lesson_assignments.find((x) => x.id === s.assignment_id);
+              const l = tables.lessons.find((x) => x.id === s.lesson_id);
+              const ph = l ? tables.phases.find((x) => x.id === l.phase_id) : null;
+              const c = ph ? tables.courses.find((x) => x.id === ph.course_id) : null;
+              const pr = tables.profiles.find((x) => x.id === s.user_id);
+              const rv = s.reviewed_by ? tables.profiles.find((x) => x.id === s.reviewed_by) : null;
+              const files = tables.lesson_assignment_submission_files
+                .filter((fl) => fl.submission_id === s.id)
+                .map((fl) => ({
+                  id: fl.id,
+                  submissionId: fl.submission_id,
+                  storageBucket: fl.storage_bucket,
+                  storagePath: fl.storage_path,
+                  originalFilename: fl.original_filename,
+                  safeFilename: fl.safe_filename,
+                  detectedMimeType: fl.detected_mime_type,
+                  fileSizeBytes: fl.file_size_bytes,
+                  checksum: fl.checksum,
+                  uploadedAt: fl.uploaded_at,
+                }));
+              return {
+                id: s.id,
+                assignmentId: s.assignment_id,
+                assignmentTitle: s.assignment_snapshot?.title || a?.title || 'Assignment',
+                assignmentRequired: s.assignment_snapshot?.required ?? a?.required ?? true,
+                userId: s.user_id,
+                learnerName: pr?.full_name || pr?.email || 'Learner',
+                learnerEmail: pr?.email || '',
+                courseId: s.course_id,
+                courseTitle: c?.title || '',
+                courseSlug: c?.slug || '',
+                phaseId: ph?.id || '',
+                phaseTitle: ph?.title || '',
+                phasePosition: ph?.position || 1,
+                lessonId: s.lesson_id,
+                lessonTitle: l?.title || '',
+                lessonPosition: l?.position || 1,
+                versionNumber: s.version_number,
+                status: s.status,
+                responseText: s.response_text,
+                externalLinks: s.external_links || [],
+                explanation: s.explanation || '',
+                assignmentSnapshot: s.assignment_snapshot || {},
+                rubricScores: s.rubric_scores || {},
+                scoreTotal: s.score_total,
+                scoreMax: s.score_max,
+                feedback: s.feedback || '',
+                reviewedBy: s.reviewed_by,
+                reviewerName: rv?.full_name || null,
+                reviewedAt: s.reviewed_at,
+                decisionAt: s.decision_at,
+                submittedAt: s.submitted_at,
+                createdAt: s.created_at,
+                files,
+              };
+            })
+            .filter((item) => {
+              if (f.courseId && item.courseId !== f.courseId) return false;
+              if (f.phaseId && item.phaseId !== f.phaseId) return false;
+              if (f.lessonId && item.lessonId !== f.lessonId) return false;
+              if (f.assignmentId && item.assignmentId !== f.assignmentId) return false;
+              if (f.status && item.status !== f.status) return false;
+              if (f.dateFrom && String(item.submittedAt || '') < String(f.dateFrom)) return false;
+              if (f.dateTo && String(item.submittedAt || '') > String(f.dateTo)) return false;
+              if (search) {
+                const hay = `${item.learnerName} ${item.learnerEmail} ${item.assignmentTitle} ${item.lessonTitle}`.toLowerCase();
+                if (!hay.includes(search)) return false;
+              }
+              return true;
+            })
+            .sort((a, b) => {
+              const rank = (/** @type {string} */ st) => (st === 'submitted' ? 0 : st === 'needs_revision' ? 1 : 2);
+              const rDiff = rank(a.status) - rank(b.status);
+              if (rDiff !== 0) return rDiff;
+              return String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''));
+            });
+          const start = (page - 1) * pageSize;
+          return {
+            data: {
+              items: structuredClone(rows.slice(start, start + pageSize)),
+              totalCount: rows.length,
+              page,
+              pageSize,
+            },
+            error: null,
+          };
+        }
+
+        if (fn === 'admin_get_lesson_assignment_submission_detail') {
+          requireActiveAdmin();
+          const listRes = await handleRpc('admin_list_lesson_assignment_submissions', {
+            p_filters: { page: 1, pageSize: 100 },
+          });
+          const items = listRes.data?.items || [];
+          const sub = items.find((/** @type {any} */ i) => i.id === params.p_submission_id);
+          if (!sub) return { data: null, error: { message: 'Lesson assignment submission not found' } };
+          const versions = items
+            .filter((/** @type {any} */ i) => i.assignmentId === sub.assignmentId && i.userId === sub.userId)
+            .sort((/** @type {any} */ a, /** @type {any} */ b) => Number(b.versionNumber) - Number(a.versionNumber));
+          return {
+            data: {
+              submission: structuredClone(sub),
+              versions: structuredClone(versions),
+            },
+            error: null,
+          };
+        }
+
+        if (fn === 'admin_review_lesson_assignment') {
+          const { user } = requireActiveAdmin();
+          const sub = tables.lesson_assignment_submissions.find(
+            (s) => s.id === params.p_submission_id && s.status !== 'draft'
+          );
+          if (!sub) return { data: null, error: { message: 'Submitted lesson assignment not found' } };
+          if (sub.user_id === user.id) {
+            return { data: null, error: { message: 'Reviewers cannot review or approve their own submissions' } };
+          }
+          if (sub.status === 'approved' || sub.status === 'needs_revision') {
+            return {
+              data: null,
+              error: {
+                message: `Submission v${sub.version_number} has already been reviewed (${sub.status}). Learner must submit a new version for re-review.`,
+              },
+            };
+          }
+          const status = params.p_status;
+          if (status !== 'approved' && status !== 'needs_revision') {
+            return { data: null, error: { message: 'Decision status must be approved or needs_revision' } };
+          }
+          const cleanFeedback = String(params.p_feedback || '').trim();
+          if (status === 'needs_revision' && cleanFeedback.length < 10) {
+            return {
+              data: null,
+              error: {
+                message: 'Actionable revision feedback (at least 10 characters) is required when requesting revision',
+              },
+            };
+          }
+          if (!cleanFeedback) return { data: null, error: { message: 'Reviewer feedback is required' } };
+          const a = tables.lesson_assignments.find((x) => x.id === sub.assignment_id);
+          const rubric = Array.isArray(sub.assignment_snapshot?.rubric)
+            ? sub.assignment_snapshot.rubric
+            : a?.rubric || [];
+          const rawScores = params.p_rubric_scores || {};
+          /** @type {Record<string, number>} */
+          const cleanScores = {};
+          let calcTotal = 0;
+          let calcMax = 0;
+          if (rubric.length > 0) {
+            for (const crit of rubric) {
+              const maxPts = Math.max(1, Number(crit.maxPoints || 5));
+              if (!Object.prototype.hasOwnProperty.call(rawScores, crit.id)) {
+                return { data: null, error: { message: `Rubric score missing for criterion ${crit.id}` } };
+              }
+              const val = Number(rawScores[crit.id]);
+              if (!Number.isInteger(val) || val < 0 || val > maxPts) {
+                return { data: null, error: { message: `Rubric score for ${crit.id} must be between 0 and ${maxPts}` } };
+              }
+              cleanScores[crit.id] = val;
+              calcTotal += val;
+              calcMax += maxPts;
+            }
+          } else {
+            calcMax = Math.max(1, Number(sub.assignment_snapshot?.maxScore ?? a?.max_score ?? 20));
+            if (Object.prototype.hasOwnProperty.call(rawScores, '_total')) {
+              const val = Number(rawScores._total);
+              if (!Number.isInteger(val) || val < 0 || val > calcMax) {
+                return { data: null, error: { message: `Score (${val}) cannot exceed assignment maximum (${calcMax})` } };
+              }
+              calcTotal = val;
+              cleanScores._total = val;
+            } else {
+              calcTotal = status === 'approved' ? calcMax : 0;
+              if (status === 'approved') cleanScores._total = calcTotal;
+            }
+          }
+          const nowIso = new Date().toISOString();
+          sub.status = status;
+          sub.rubric_scores = cleanScores;
+          sub.score_total = calcTotal;
+          sub.score_max = calcMax;
+          sub.feedback = cleanFeedback;
+          sub.reviewed_by = user.id;
+          sub.reviewed_at = nowIso;
+          sub.decision_at = nowIso;
+          sub.updated_at = nowIso;
+
+          if (status === 'approved') {
+            const allReqApproved = !tables.lesson_assignments.some(
+              (la) =>
+                la.lesson_id === sub.lesson_id &&
+                la.publication_status === 'published' &&
+                la.required !== false &&
+                !tables.lesson_assignment_submissions.some(
+                  (s2) => s2.assignment_id === la.id && s2.user_id === sub.user_id && s2.status === 'approved'
+                )
+            );
+            if (allReqApproved) {
+              const les = tables.lessons.find((l) => l.id === sub.lesson_id);
+              let lp = tables.lesson_progress.find(
+                (x) => x.user_id === sub.user_id && x.lesson_id === sub.lesson_id
+              );
+              if (!lp) {
+                tables.lesson_progress.push({
+                  id: nextId('lp'),
+                  user_id: sub.user_id,
+                  course_id: sub.course_id,
+                  lesson_id: sub.lesson_id,
+                  notes: '',
+                  completed: true,
+                  minutes_spent: Number(les?.est_minutes || 25),
+                  completed_at: nowIso,
+                  updated_at: nowIso,
+                });
+              } else {
+                lp.completed = true;
+                lp.minutes_spent = lp.minutes_spent || Number(les?.est_minutes || 25);
+                lp.completed_at = lp.completed_at || nowIso;
+                lp.updated_at = nowIso;
+              }
+            }
+          }
+
+          recomputeUserProgressForCourse(sub.user_id, sub.course_id);
+          const files = tables.lesson_assignment_submission_files.filter((f) => f.submission_id === sub.id);
+          return {
+            data: { submission: structuredClone(sub), files: structuredClone(files) },
+            error: null,
+          };
+        }
+
         return { data: null, error: { message: `Unhandled RPC: ${fn}` } };
       } catch (err) {
         return {
@@ -2048,14 +3371,39 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
       storage: {
         from() {
           return {
-            /** @param {string} path @param {unknown} file */
+            /** @param {string} path @param {any} file */
             async upload(path, file) {
-              evidenceStorage.set(path, file);
+              const active = readActiveUser();
+              evidenceStorage.set(path, {
+                file,
+                size: Number(file?.size || file?.length || 128),
+                type: String(file?.type || ''),
+                owner: active?.id || null,
+              });
               return { data: { path }, error: null };
             },
             /** @param {string[]} paths */
             async remove(paths) {
-              paths.forEach((p) => evidenceStorage.delete(p));
+              const active = readActiveUser();
+              const profile = active ? tables.profiles.find((p) => p.id === active.id) : null;
+              const isAdmin = Boolean(profile && profile.role === 'admin');
+              for (const p of paths) {
+                if (!isAdmin) {
+                  const lockedCapstone = tables.submissions.some((s) => s.file_path === p);
+                  const lockedAssignment = tables.lesson_assignment_submission_files.some((f) => {
+                    if (f.storage_path !== p) return false;
+                    const sub = tables.lesson_assignment_submissions.find((s) => s.id === f.submission_id);
+                    return Boolean(sub && sub.status !== 'draft');
+                  });
+                  if (lockedCapstone || lockedAssignment) {
+                    return {
+                      data: null,
+                      error: { message: 'Cannot delete evidence attached to a submitted record' },
+                    };
+                  }
+                }
+                evidenceStorage.delete(p);
+              }
               return { data: [], error: null };
             },
             /** @param {string} path @param {number} ttl */

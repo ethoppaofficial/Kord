@@ -11,6 +11,10 @@ import {
   renderCourseOutlineDrawer,
   bindCourseOutlineDrawer,
 } from '../../components/CourseOutlineDrawer.js';
+import {
+  renderLessonAssignmentWorkspace,
+  bindLessonAssignmentWorkspace,
+} from '../../components/LessonAssignmentWorkspace.js';
 import { renderProgressRail, renderStatusBadge } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
 
@@ -54,6 +58,11 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
     assessments,
     challenges,
     quizAttempts,
+    enrollment,
+    lessonAssignments = [],
+    lessonAssignmentSubmissions = [],
+    lessonLockById = {},
+    unapprovedAssignmentsByLessonId = {},
   } = ctx;
 
   if (!phase || !lesson) {
@@ -68,6 +77,12 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
       a.publicationStatus !== 'draft' &&
       a.publicationStatus !== 'archived'
   );
+  const currentLessonAssignments = lessonAssignments.filter(
+    (a) => a.lessonId === lesson.id && a.publicationStatus === 'published'
+  );
+  const unapprovedRequired = unapprovedAssignmentsByLessonId?.[lesson.id] || [];
+  const completionBlockedByAssignment = !lp?.completed && unapprovedRequired.length > 0;
+  const nextLessonLock = nextLesson ? lessonLockById?.[nextLesson.lesson.id] : null;
 
   const phaseUrl = `/courses/${course.slug}/phases/${phase.id}`;
   const courseUrl = `/courses/${course.slug}`;
@@ -97,7 +112,7 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
         <div class="lesson-linked-assessments-list" style="display:flex; flex-direction:column; gap:12px;">
           ${lessonAssessments
             .map((q) => {
-              const qCount = Number(q.questionCount || q.questions?.length || 20);
+              const qCount = Number(q.questionCount ?? q.questions?.length ?? 0);
               const durationSecs = computeAssessmentDurationSeconds(qCount, q.secondsPerQuestion || 20);
               const attemptsForQuiz = quizAttempts.filter((a) => a.quizId === q.id);
               const latestAttempt = attemptsForQuiz[0] || null;
@@ -167,6 +182,7 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
         activePhaseId: phase.id,
         activeLessonId: lesson.id,
         courseProgress,
+        lessonLockById,
       })}
 
       <section class="lesson-context-bar" aria-label="Course progress context">
@@ -189,6 +205,12 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
       <article class="card pop-in lesson-reader-shell">
         ${lessonArticleHtml}
 
+        ${renderLessonAssignmentWorkspace({
+          assignments: currentLessonAssignments,
+          submissions: lessonAssignmentSubmissions,
+          enrollment,
+        })}
+
         <!-- Study Notes & Explicit Completion Controls -->
         <section class="lesson-study-footer" aria-label="Study notes and completion">
           <div class="field" style="margin-bottom:14px;">
@@ -201,8 +223,16 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
             <textarea class="textarea" id="lesson-notes" style="min-height:88px;" placeholder="Summarize key concepts or capture notes for the practical application…">${escapeHtml(lp?.notes || '')}</textarea>
           </div>
 
+          ${
+            completionBlockedByAssignment
+              ? `<div class="la-inline-error" id="lesson-complete-gate-notice" style="margin-bottom:12px;">
+                  Complete and earn administrator approval for all required assignments above (${unapprovedRequired.length} remaining) before marking this lesson complete.
+                </div>`
+              : ''
+          }
+
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-            <button type="button" class="btn ${lp?.completed ? 'btn-secondary' : 'btn-primary'}" id="toggle-lesson-complete">
+            <button type="button" class="btn ${lp?.completed ? 'btn-secondary' : 'btn-primary'}" id="toggle-lesson-complete" ${completionBlockedByAssignment ? 'disabled aria-disabled="true"' : ''}>
               ${lp?.completed ? 'Mark lesson incomplete' : 'Mark lesson complete'}
             </button>
           </div>
@@ -225,7 +255,11 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
           <div>
             ${
               nextLesson
-                ? `<a href="${escapeHtml(nextLesson.url)}" data-link class="btn btn-navy btn-sm">${escapeHtml(nextLabel)}</a>`
+                ? nextLessonLock?.locked
+                  ? `<span class="btn btn-secondary btn-sm" id="next-lesson-locked-btn" aria-disabled="true" style="opacity:0.7; cursor:not-allowed;" title="Locked until required assignments are approved">
+                      Locked · ${escapeHtml(nextLesson.lesson.title)}
+                    </span>`
+                  : `<a href="${escapeHtml(nextLesson.url)}" data-link class="btn btn-navy btn-sm">${escapeHtml(nextLabel)}</a>`
                 : `<a href="${escapeHtml(phaseUrl)}" data-link class="btn btn-navy btn-sm">Finish &amp; return to phase →</a>`
             }
           </div>
@@ -236,6 +270,13 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
     bind(root) {
       bindCourseOutlineDrawer(root);
       bindSimplifiedLessonAssessment(root, assessmentQuestions, assessmentScopeId);
+      bindLessonAssignmentWorkspace(root, {
+        assignments: currentLessonAssignments,
+        submissions: lessonAssignmentSubmissions,
+        userId,
+        supabaseClient,
+        rerender,
+      });
 
       const notesEl = /** @type {HTMLTextAreaElement | null} */ (root.querySelector('#lesson-notes'));
       const statusEl = /** @type {HTMLElement | null} */ (root.querySelector('#notes-save-status'));
@@ -247,7 +288,7 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
         if (saveTimer !== undefined) window.clearTimeout(saveTimer);
         saveTimer = window.setTimeout(async () => {
           try {
-            await saveLessonNotes(userId, lesson.id, course.id, notesEl.value);
+            await saveLessonNotes(userId, lesson.id, course.id, notesEl.value, supabaseClient);
             if (statusEl) statusEl.textContent = `${words} words · Saved`;
           } catch (err) {
             if (statusEl) statusEl.textContent = `${words} words · Save failed`;
@@ -267,7 +308,8 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
             course.id,
             lesson.id,
             lesson.estMinutes || 0,
-            nextDone
+            nextDone,
+            supabaseClient
           );
           showToast(nextDone ? 'Lesson marked complete!' : 'Lesson marked incomplete.', 'success');
           rerender({ silent: true });

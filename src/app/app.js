@@ -330,10 +330,11 @@ export function mountApp(rootEl, options = {}) {
       role: resolvedRole,
     };
     currentUser = session?.user || null;
+    const saveThemePref = typeof auth.saveThemePreference === 'function' ? auth.saveThemePreference : null;
     syncUserThemePreference(currentUser, {
       persistAccount:
-        currentUser && typeof auth.saveThemePreference === 'function'
-          ? (theme) => auth.saveThemePreference(theme)
+        currentUser && saveThemePref
+          ? (theme) => saveThemePref(theme)
           : null,
     });
 
@@ -519,11 +520,12 @@ export function mountApp(rootEl, options = {}) {
 
     rootEl.querySelectorAll('[data-theme-toggle]').forEach((node) => {
       node.addEventListener('click', () => {
+        const saveThemePref = typeof auth.saveThemePreference === 'function' ? auth.saveThemePreference : null;
         toggleTheme({
           userId: currentUser?.id || null,
           persistAccount:
-            currentUser && typeof auth.saveThemePreference === 'function'
-              ? (next) => auth.saveThemePreference(next)
+            currentUser && saveThemePref
+              ? (next) => saveThemePref(next)
               : null,
         });
       });

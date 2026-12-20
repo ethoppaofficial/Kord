@@ -12,14 +12,14 @@ import { renderAdminLayout } from '../../components/AdminLayout.js';
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
 export async function renderAdminOverviewPage({ session, currentPath, supabaseClient }) {
-  const [categories, skills, courses, submissions, opportunities, quizzes, writtenAttempts, greetingInfo] =
+  const [categories, allSkills, allCourses, submissions, opportunities, allQuizzes, writtenAttempts, greetingInfo] =
     await Promise.all([
       listCategories(supabaseClient),
-      listSkills({ includeDrafts: true, client: supabaseClient }),
-      listAllCourses({ includeDrafts: true, client: supabaseClient }),
+      listSkills({ includeDrafts: true, includeArchived: true, includeRetired: true, client: supabaseClient }),
+      listAllCourses({ includeDrafts: true, includeArchived: true, client: supabaseClient }),
       adminListSubmissions(supabaseClient),
       listOpportunities(supabaseClient),
-      adminListAllQuizzes(supabaseClient),
+      adminListAllQuizzes({ includeArchived: true, client: supabaseClient }),
       adminListPendingAssessmentAttempts(supabaseClient),
       buildUserGreeting(session?.user),
     ]);
@@ -29,6 +29,14 @@ export async function renderAdminOverviewPage({ session, currentPath, supabaseCl
     .select('id', { count: 'exact', head: true })
     .eq('role', 'learner');
   const learnerCount = typeof count === 'number' ? count : 0;
+
+  const skills = allSkills.filter(
+    (s) => s.publicationStatus !== 'archived' && s.isCatalogueActive !== false
+  );
+  const archivedSkillsCount = allSkills.length - skills.length;
+  const courses = allCourses.filter((c) => c.publicationStatus !== 'archived');
+  const archivedCoursesCount = allCourses.length - courses.length;
+  const quizzes = allQuizzes.filter((q) => (q.publicationStatus || 'published') !== 'archived');
 
   const pendingChallenges = submissions.filter((s) => s.status === 'pending').length;
   const pendingWritten = writtenAttempts.filter((a) => a.reviewStatus === 'pending_review').length;
@@ -53,12 +61,12 @@ export async function renderAdminOverviewPage({ session, currentPath, supabaseCl
       <div class="kpi-box">
         <div class="kpi-label">Skills &amp; categories</div>
         <div class="kpi-value mono-num">${skills.length}</div>
-        <div class="kpi-meta">Across ${categories.length} categories</div>
+        <div class="kpi-meta">Across ${categories.length} categories${archivedSkillsCount > 0 ? ` · ${archivedSkillsCount} archived legacy` : ''}</div>
       </div>
       <div class="kpi-box">
         <div class="kpi-label">Courses &amp; assessments</div>
         <div class="kpi-value mono-num">${publishedCourses}</div>
-        <div class="kpi-meta">${courses.length} total courses · ${quizzes.length} assessments</div>
+        <div class="kpi-meta">${courses.length} total courses · ${quizzes.length} assessments${archivedCoursesCount > 0 ? ` · ${archivedCoursesCount} archived legacy` : ''}</div>
       </div>
       <div class="kpi-box">
         <div class="kpi-label">Opportunities</div>

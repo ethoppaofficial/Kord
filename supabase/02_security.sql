@@ -224,6 +224,9 @@ alter table public.user_skills enable row level security;
 alter table public.opportunities enable row level security;
 alter table public.admin_audit_logs enable row level security;
 alter table public.content_imports enable row level security;
+alter table public.lesson_assignments enable row level security;
+alter table public.lesson_assignment_submissions enable row level security;
+alter table public.lesson_assignment_submission_files enable row level security;
 
 -- ---------------------------------------------------------------------------
 -- 1. Profiles: column-restricted updates (first_name, full_name ONLY)
@@ -258,16 +261,68 @@ drop policy if exists "catalog_admin_categories" on public.categories;
 create policy "catalog_admin_categories" on public.categories
   for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists "catalog_read_skills_anon" on public.skills;
+create policy "catalog_read_skills_anon" on public.skills
+  for select to anon
+  using (publication_status = 'published');
+
 drop policy if exists "catalog_read_skills" on public.skills;
 create policy "catalog_read_skills" on public.skills
-  for select to authenticated, anon using (publication_status = 'published');
+  for select to authenticated
+  using (
+    publication_status = 'published'
+    or (
+      publication_status = 'archived'
+      and auth.uid() is not null
+      and (
+        exists (
+          select 1 from public.user_skills us
+          where us.skill_id = skills.id and us.user_id = auth.uid()
+        )
+        or exists (
+          select 1 from public.enrollments e
+          where e.skill_id = skills.id and e.user_id = auth.uid()
+        )
+        or exists (
+          select 1 from public.course_enrollments ce
+          where ce.skill_id = skills.id and ce.user_id = auth.uid()
+        )
+      )
+    )
+  );
 drop policy if exists "catalog_admin_skills" on public.skills;
 create policy "catalog_admin_skills" on public.skills
   for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists "catalog_read_courses_anon" on public.courses;
+create policy "catalog_read_courses_anon" on public.courses
+  for select to anon
+  using (publication_status = 'published');
+
 drop policy if exists "catalog_read_courses" on public.courses;
 create policy "catalog_read_courses" on public.courses
-  for select to authenticated, anon using (publication_status = 'published');
+  for select to authenticated
+  using (
+    publication_status = 'published'
+    or (
+      publication_status = 'archived'
+      and auth.uid() is not null
+      and (
+        exists (
+          select 1 from public.course_enrollments ce
+          where ce.course_id = courses.id and ce.user_id = auth.uid()
+        )
+        or exists (
+          select 1 from public.course_completions cc
+          where cc.course_id = courses.id and cc.user_id = auth.uid()
+        )
+        or exists (
+          select 1 from public.lesson_progress lp
+          where lp.course_id = courses.id and lp.user_id = auth.uid()
+        )
+      )
+    )
+  );
 drop policy if exists "catalog_admin_courses" on public.courses;
 create policy "catalog_admin_courses" on public.courses
   for all to authenticated using (public.is_admin()) with check (public.is_admin());
@@ -299,9 +354,9 @@ drop policy if exists "catalog_admin_course_versions" on public.course_versions;
 create policy "catalog_admin_course_versions" on public.course_versions
   for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
-drop policy if exists "catalog_read_phases" on public.phases;
-create policy "catalog_read_phases" on public.phases
-  for select to authenticated, anon
+drop policy if exists "catalog_read_phases_anon" on public.phases;
+create policy "catalog_read_phases_anon" on public.phases
+  for select to anon
   using (
     publication_status = 'published'
     and exists (
@@ -309,13 +364,40 @@ create policy "catalog_read_phases" on public.phases
       where c.id = phases.course_id and c.publication_status = 'published'
     )
   );
+
+drop policy if exists "catalog_read_phases" on public.phases;
+create policy "catalog_read_phases" on public.phases
+  for select to authenticated
+  using (
+    (
+      publication_status = 'published'
+      and exists (
+        select 1 from public.courses c
+        where c.id = phases.course_id and c.publication_status = 'published'
+      )
+    )
+    or (
+      publication_status = 'archived'
+      and auth.uid() is not null
+      and (
+        exists (
+          select 1 from public.course_enrollments ce
+          where ce.course_id = phases.course_id and ce.user_id = auth.uid()
+        )
+        or exists (
+          select 1 from public.lesson_progress lp
+          where lp.course_id = phases.course_id and lp.user_id = auth.uid()
+        )
+      )
+    )
+  );
 drop policy if exists "catalog_admin_phases" on public.phases;
 create policy "catalog_admin_phases" on public.phases
   for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
-drop policy if exists "catalog_read_lessons" on public.lessons;
-create policy "catalog_read_lessons" on public.lessons
-  for select to authenticated, anon
+drop policy if exists "catalog_read_lessons_anon" on public.lessons;
+create policy "catalog_read_lessons_anon" on public.lessons
+  for select to anon
   using (
     publication_status = 'published'
     and exists (
@@ -325,6 +407,37 @@ create policy "catalog_read_lessons" on public.lessons
       where p.id = lessons.phase_id
         and p.publication_status = 'published'
         and c.publication_status = 'published'
+    )
+  );
+
+drop policy if exists "catalog_read_lessons" on public.lessons;
+create policy "catalog_read_lessons" on public.lessons
+  for select to authenticated
+  using (
+    (
+      publication_status = 'published'
+      and exists (
+        select 1
+        from public.phases p
+        join public.courses c on c.id = p.course_id
+        where p.id = lessons.phase_id
+          and p.publication_status = 'published'
+          and c.publication_status = 'published'
+      )
+    )
+    or (
+      publication_status = 'archived'
+      and auth.uid() is not null
+      and (
+        exists (
+          select 1 from public.lesson_progress lp
+          where lp.lesson_id = lessons.id and lp.user_id = auth.uid()
+        )
+        or exists (
+          select 1 from public.lesson_assignment_submissions las
+          where las.lesson_id = lessons.id and las.user_id = auth.uid()
+        )
+      )
     )
   );
 drop policy if exists "catalog_admin_lessons" on public.lessons;
@@ -405,6 +518,14 @@ create policy "catalog_read_quizzes" on public.quizzes
         )
       )
     )
+    or (
+      publication_status = 'archived'
+      and auth.uid() is not null
+      and exists (
+        select 1 from public.quiz_attempts qa
+        where qa.quiz_id = quizzes.id and qa.user_id = auth.uid()
+      )
+    )
   );
 drop policy if exists "catalog_admin_quizzes" on public.quizzes;
 create policy "catalog_admin_quizzes" on public.quizzes
@@ -416,24 +537,37 @@ create policy "catalog_read_challenges" on public.challenges
   using (
     public.is_admin()
     or (
-      course_id is null
-      and exists (
-        select 1 from public.skills s
-        where s.id = challenges.skill_id and s.publication_status = 'published'
+      coalesce(publication_status, 'published') = 'published'
+      and (
+        (
+          course_id is null
+          and exists (
+            select 1 from public.skills s
+            where s.id = challenges.skill_id and s.publication_status = 'published'
+          )
+        )
+        or (
+          course_id is not null
+          and exists (
+            select 1 from public.courses c
+            where c.id = challenges.course_id and c.publication_status = 'published'
+          )
+          and (
+            phase_id is null
+            or exists (
+              select 1 from public.phases p
+              where p.id = challenges.phase_id and p.publication_status = 'published'
+            )
+          )
+        )
       )
     )
     or (
-      course_id is not null
+      publication_status = 'archived'
+      and auth.uid() is not null
       and exists (
-        select 1 from public.courses c
-        where c.id = challenges.course_id and c.publication_status = 'published'
-      )
-      and (
-        phase_id is null
-        or exists (
-          select 1 from public.phases p
-          where p.id = challenges.phase_id and p.publication_status = 'published'
-        )
+        select 1 from public.submissions s
+        where s.challenge_id = challenges.id and s.user_id = auth.uid()
       )
     )
   );
@@ -678,6 +812,157 @@ drop policy if exists "content_imports_select_admin_only" on public.content_impo
 create policy "content_imports_select_admin_only" on public.content_imports
   for select to authenticated
   using (public.is_admin());
+
+-- Lesson Assignments, Immutable Submissions, and Private File Metadata (20261130000016)
+revoke all on public.lesson_assignments from public, anon, authenticated;
+revoke all on public.lesson_assignment_submissions from public, anon, authenticated;
+revoke all on public.lesson_assignment_submission_files from public, anon, authenticated;
+
+grant select on public.lesson_assignments to authenticated;
+grant select on public.lesson_assignment_submissions to authenticated;
+grant select on public.lesson_assignment_submission_files to authenticated;
+
+drop policy if exists "lesson_assignments_select" on public.lesson_assignments;
+create policy "lesson_assignments_select"
+on public.lesson_assignments for select to authenticated
+using (
+  public.is_admin()
+  or (
+    auth.uid() is not null
+    and (
+      (
+        publication_status = 'published'
+        and exists (
+          select 1
+          from public.lessons l
+          join public.phases p on p.id = l.phase_id
+          join public.courses c on c.id = p.course_id
+          where l.id = lesson_assignments.lesson_id
+            and l.publication_status = 'published'
+            and p.publication_status = 'published'
+            and c.publication_status = 'published'
+        )
+      )
+      or exists (
+        select 1
+        from public.lesson_assignment_submissions s
+        where s.assignment_id = lesson_assignments.id
+          and s.user_id = auth.uid()
+      )
+    )
+  )
+);
+
+drop policy if exists "lesson_assignment_submissions_select" on public.lesson_assignment_submissions;
+create policy "lesson_assignment_submissions_select"
+on public.lesson_assignment_submissions for select to authenticated
+using (
+  public.is_admin()
+  or user_id = auth.uid()
+);
+
+drop policy if exists "lesson_assignment_submission_files_select" on public.lesson_assignment_submission_files;
+create policy "lesson_assignment_submission_files_select"
+on public.lesson_assignment_submission_files for select to authenticated
+using (
+  public.is_admin()
+  or user_id = auth.uid()
+);
+
+create or replace function public.trg_protect_lesson_assignment_submissions()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if coalesce(current_setting('app.lesson_assignment_rpc', true), '') <> '1'
+     and not public.is_trusted_service_context() then
+    raise exception 'Direct mutations on lesson_assignment_submissions are forbidden; use hardened RPCs';
+  end if;
+
+  if tg_op = 'DELETE' then
+    if old.status <> 'draft' then
+      raise exception 'Submitted lesson assignment versions are immutable and cannot be deleted';
+    end if;
+    return old;
+  end if;
+
+  if tg_op = 'UPDATE' and old.status <> 'draft' then
+    if new.user_id is distinct from old.user_id
+       or new.assignment_id is distinct from old.assignment_id
+       or new.course_id is distinct from old.course_id
+       or new.lesson_id is distinct from old.lesson_id
+       or new.version_number is distinct from old.version_number
+       or new.response_text is distinct from old.response_text
+       or new.external_links is distinct from old.external_links
+       or new.explanation is distinct from old.explanation
+       or new.assignment_snapshot is distinct from old.assignment_snapshot
+       or new.submitted_at is distinct from old.submitted_at then
+      raise exception 'Submitted lesson assignment content and snapshots are immutable';
+    end if;
+
+    if old.status in ('approved', 'needs_revision') then
+      raise exception 'Completed review decisions are immutable; learner must submit a new version';
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.trg_protect_lesson_assignment_submissions() from public, anon, authenticated;
+
+drop trigger if exists trg_protect_lesson_assignment_submissions on public.lesson_assignment_submissions;
+create trigger trg_protect_lesson_assignment_submissions
+  before insert or update or delete on public.lesson_assignment_submissions
+  for each row execute function public.trg_protect_lesson_assignment_submissions();
+
+create or replace function public.trg_protect_lesson_assignment_submission_files()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_sub_status text;
+begin
+  if coalesce(current_setting('app.lesson_assignment_rpc', true), '') <> '1'
+     and not public.is_trusted_service_context() then
+    raise exception 'Direct mutations on lesson_assignment_submission_files are forbidden; use hardened RPCs';
+  end if;
+
+  if tg_op = 'DELETE' then
+    select status into v_sub_status
+    from public.lesson_assignment_submissions
+    where id = old.submission_id;
+
+    if v_sub_status is not null and v_sub_status <> 'draft' then
+      raise exception 'Files attached to submitted assignment versions are immutable';
+    end if;
+    return old;
+  end if;
+
+  if tg_op = 'UPDATE' then
+    select status into v_sub_status
+    from public.lesson_assignment_submissions
+    where id = old.submission_id;
+
+    if v_sub_status is not null and v_sub_status <> 'draft' then
+      raise exception 'Files attached to submitted assignment versions cannot be reassigned';
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.trg_protect_lesson_assignment_submission_files() from public, anon, authenticated;
+
+drop trigger if exists trg_protect_lesson_assignment_submission_files on public.lesson_assignment_submission_files;
+create trigger trg_protect_lesson_assignment_submission_files
+  before insert or update or delete on public.lesson_assignment_submission_files
+  for each row execute function public.trg_protect_lesson_assignment_submission_files();
 
 create or replace function public.prevent_audit_log_mutation()
 returns trigger

@@ -6,6 +6,7 @@ import {
   splitLessonSections,
 } from '../lib/richTextLesson.js';
 import { renderVideoPlayerHtml } from '../lib/videoProvider.js';
+import { computeAssessmentDurationSeconds, formatTimerSeconds } from '../lib/assessmentEngine.js';
 import { renderStatusBadge } from './Common.js';
 
 /**
@@ -211,9 +212,9 @@ export function renderLessonReaderHtml({
                   <div class="meta-line">
                     <span>${escapeHtml(lessonQuiz?.title || 'Lesson Assessment')}</span>
                     <span class="meta-sep" aria-hidden="true">·</span>
-                    <span class="mono-num">${Number(lessonQuiz?.questionCount || quizQuestions.length)} questions</span>
+                    <span class="mono-num">${Number(lessonQuiz?.questionCount ?? quizQuestions.length)} questions</span>
                     <span class="meta-sep" aria-hidden="true">·</span>
-                    <span class="mono-num">${Math.round((Number(lessonQuiz?.questionCount || quizQuestions.length) * Number(lessonQuiz?.secondsPerQuestion || 20)) / 60)} min timed</span>
+                    <span class="mono-num">${formatTimerSeconds(computeAssessmentDurationSeconds(Number(lessonQuiz?.questionCount ?? quizQuestions.length), lessonQuiz?.secondsPerQuestion || 20))} timer</span>
                     ${lessonQuiz?.passPercent != null ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">Pass: ${lessonQuiz.passPercent}%</span>` : ''}
                     ${attemptsLeft !== null ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${attemptsLeft} attempts left</span>` : ''}
                   </div>

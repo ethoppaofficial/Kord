@@ -33,6 +33,7 @@ let previewOpen = false;
 let createCourseId = '';
 /** @type {string} */
 let createPhaseId = '';
+let showArchivedLegacy = false;
 
 registerSessionCleanup(() => {
   selectedQuizId = null;
@@ -43,6 +44,7 @@ registerSessionCleanup(() => {
   previewOpen = false;
   createCourseId = '';
   createPhaseId = '';
+  showArchivedLegacy = false;
 });
 
 /**
@@ -51,9 +53,9 @@ registerSessionCleanup(() => {
  */
 export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseClient }) {
   const [quizzes, skills, courses] = await Promise.all([
-    adminListAllQuizzes(supabaseClient),
-    listSkills({ includeDrafts: true, client: supabaseClient }),
-    listAllCourses({ includeDrafts: true, client: supabaseClient }),
+    adminListAllQuizzes({ includeArchived: showArchivedLegacy, client: supabaseClient }),
+    listSkills({ includeDrafts: true, includeArchived: showArchivedLegacy, client: supabaseClient }),
+    listAllCourses({ includeDrafts: true, includeArchived: showArchivedLegacy, client: supabaseClient }),
   ]);
 
   if (!selectedQuizId || !quizzes.some((q) => q.id === selectedQuizId)) {
@@ -67,10 +69,18 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
     : null;
 
   const activeCourseDetail = activeQuiz?.courseId
-    ? await getCourseById(activeQuiz.courseId, { includeDrafts: true, client: supabaseClient })
+    ? await getCourseById(activeQuiz.courseId, {
+        includeDrafts: true,
+        includeArchived: showArchivedLegacy,
+        client: supabaseClient,
+      })
     : null;
   const createCourseDetail = createCourseId
-    ? await getCourseById(createCourseId, { includeDrafts: true, client: supabaseClient })
+    ? await getCourseById(createCourseId, {
+        includeDrafts: true,
+        includeArchived: showArchivedLegacy,
+        client: supabaseClient,
+      })
     : null;
 
   const readiness = resolveAssessmentBankReadiness(activeQuiz, questions);
@@ -107,6 +117,10 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
         <h1 class="page-title">Assessments &amp; Question Bank</h1>
         <p class="page-subtitle">Manage Lesson Assessments (20–40 questions) and Final Course Assessments (50 questions) with bank readiness checks, option shuffling, and preview mode.</p>
       </div>
+      <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--color-text-secondary); cursor:pointer;">
+        <input type="checkbox" id="toggle-archived-quizzes" ${showArchivedLegacy ? 'checked' : ''} />
+        <span>Show archived legacy curriculum</span>
+      </label>
     </div>
 
     <div class="card" style="margin-bottom:20px;">
@@ -129,7 +143,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
           ${
             activeQuiz
               ? `<div class="meta-line">
-                  ${renderStatusBadge(activeQuiz.publicationStatus === 'draft' ? 'draft' : 'published')}
+                  ${renderStatusBadge(activeQuiz.publicationStatus === 'archived' ? 'archived' : activeQuiz.publicationStatus === 'draft' ? 'draft' : 'published')}
                   <span>${escapeHtml(ASSESSMENT_TYPES.find((t) => t.key === activeQuiz.quizType)?.label || activeQuiz.quizType)}</span>
                   <span class="meta-sep">·</span>
                   <span class="mono-num">${readiness.configuredCount} drawn / ${readiness.publishedCount} published (${readiness.draftCount} draft)</span>
@@ -221,7 +235,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
                       <div style="flex:1; min-width:220px;">
                         <div class="meta-line" style="margin-bottom:3px;">
-                          ${renderStatusBadge((q.publicationStatus || 'published') === 'draft' ? 'draft' : 'published')}
+                          ${renderStatusBadge(q.publicationStatus === 'archived' ? 'archived' : (q.publicationStatus || 'published') === 'draft' ? 'draft' : 'published')}
                           <span>${escapeHtml((q.questionType || 'multiple_choice').replace('_', ' '))}</span>
                           <span class="meta-sep">·</span>
                           <span class="mono-num">${q.marks || 1} marks</span>
@@ -465,7 +479,11 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
             <div class="field">
               <label class="field-label" for="nq-skill">Parent Skill</label>
               <select class="select" id="nq-skill" name="skillId">
-                ${skills.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.title)}</option>`).join('')}
+                ${
+                  skills.length > 0
+                    ? skills.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.title)}</option>`).join('')
+                    : '<option value="">No active skills yet — create a skill in Courses &amp; Lessons first</option>'
+                }
               </select>
             </div>
             <div class="field">
@@ -530,7 +548,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
                 <input class="input" id="nq-attempts" name="maxAttempts" type="number" min="1" max="50" placeholder="Unlimited" />
               </div>
             </div>
-            <button type="submit" class="btn btn-secondary btn-sm">Create Draft Assessment</button>
+            <button type="submit" class="btn btn-secondary btn-sm" ${skills.length === 0 ? 'disabled' : ''}>Create Draft Assessment</button>
           </form>
         </div>
       </aside>
@@ -541,6 +559,16 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
     html: renderAdminLayout({ currentPath, innerHtml }),
     /** @param {HTMLElement} root */
     bind(root) {
+      root.querySelector('#toggle-archived-quizzes')?.addEventListener('change', (e) => {
+        showArchivedLegacy = /** @type {HTMLInputElement} */ (e.target).checked;
+        selectedQuizId = null;
+        editingQuestionId = null;
+        previewOpen = false;
+        createCourseId = '';
+        createPhaseId = '';
+        rerender({ silent: true });
+      });
+
       root.querySelector('#admin-quiz-select')?.addEventListener('change', (e) => {
         selectedQuizId = /** @type {HTMLSelectElement} */ (e.target).value;
         editingQuestionId = null;

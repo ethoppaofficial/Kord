@@ -194,7 +194,10 @@ export function unmapSubmittedAnswer(qType, rawAnswer, optionOrder) {
   return optionOrder[parsed];
 }
 
-/** @param {unknown} val */
+/**
+ * @param {string} qType
+ * @param {unknown} val
+ */
 export function isAnswerProvided(qType, val) {
   if (val === undefined || val === null || val === '') return false;
   if (qType === 'multiple_select' || qType === 'ordering') {
@@ -285,7 +288,8 @@ export function gradeAssessmentAttempt({
       };
     }
 
-    let isCorrect = false;
+    /** @type {boolean} */
+    let isCorrect;
     const optCount = Array.isArray(q.options) ? q.options.length : 0;
     if (qType === 'multiple_select') {
       const validElems =
@@ -363,7 +367,7 @@ export function gradeAssessmentAttempt({
   const hasPassThreshold =
     quiz?.passPercent !== null &&
     quiz?.passPercent !== undefined &&
-    quiz?.passPercent !== '' &&
+    String(quiz.passPercent).trim() !== '' &&
     !Number.isNaN(Number(quiz.passPercent));
   const passed = !hasPassThreshold
     ? null

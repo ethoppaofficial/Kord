@@ -257,6 +257,74 @@ export async function renderDashboardPage({ session, supabaseClient }) {
           }
         </aside>
       </div>
+
+      ${
+        (data.archivedCourses || []).length > 0 || (data.archivedSkillLevels || []).length > 0
+          ? `
+        <section class="card" aria-labelledby="dash-archived-heading" style="margin-top:28px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
+            <div>
+              <h2 id="dash-archived-heading" class="section-heading" style="margin:0;">Archived learning history</h2>
+              <p style="font-size:13px; color:var(--color-text-muted); margin:2px 0 0;">Historical completions and verified records from retired curriculum remain preserved here read-only.</p>
+            </div>
+            <a href="/skills" data-link style="font-size:13px; font-weight:600;">View full history →</a>
+          </div>
+          <div class="lab-grid-2">
+            ${
+              (data.archivedCourses || []).length > 0
+                ? `
+              <div class="divider-list">
+                ${(data.archivedCourses || [])
+                  .slice(0, 4)
+                  .map(
+                    (c) => `
+                  <div class="divider-row">
+                    <div>
+                      <div style="font-weight:600; color:var(--color-navy);">${escapeHtml(c.title)}</div>
+                      <div style="font-size:12px; color:var(--color-text-muted);">${escapeHtml(c.skillTitle || 'Legacy skill')} · ${escapeHtml(c.difficulty || 'Course')}</div>
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                      ${renderStatusBadge(c.completionState || c.status)}
+                      ${renderStatusBadge('archived')}
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+                : ''
+            }
+            ${
+              (data.archivedSkillLevels || []).length > 0
+                ? `
+              <div class="divider-list">
+                ${(data.archivedSkillLevels || [])
+                  .slice(0, 4)
+                  .map(
+                    (s) => `
+                  <div class="divider-row">
+                    <div>
+                      <div style="font-weight:600; color:var(--color-navy);">${escapeHtml(s.title)}</div>
+                      <div style="font-size:12px; color:var(--color-text-muted);">${escapeHtml(s.category || 'Legacy competency')}</div>
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                      ${renderStatusBadge(s.level)}
+                      ${renderStatusBadge('archived')}
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+                : ''
+            }
+          </div>
+        </section>
+      `
+          : ''
+      }
     `,
     /** @param {HTMLElement} root */
     bind(root) {

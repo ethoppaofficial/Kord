@@ -7,7 +7,12 @@ import {
 } from './repositories/progressRepository.js';
 import { getQuizAttempts } from './repositories/quizRepository.js';
 import { getUserSubmissions } from './repositories/submissionRepository.js';
-import { computeCourseProgress } from './progressionEngine.js';
+import {
+  getCourseLessonAssignments,
+  getLearnerCourseAssignmentSubmissions,
+  canAccessLesson,
+} from './repositories/lessonAssignmentRepository.js';
+import { computeCourseProgress, computeLessonLockState } from './progressionEngine.js';
 import { escapeHtml } from './formatters.js';
 import { renderErrorState } from '../components/Common.js';
 import { showToast } from '../components/Toast.js';
@@ -50,12 +55,30 @@ export async function resolveCourseHierarchy({
     return { status: /** @type {const} */ ('not_found') };
   }
 
-  const [enrollments, lessonProgress, activityProgress, submissions] = await Promise.all([
-    userId ? getCourseEnrollments(userId, client) : Promise.resolve([]),
-    userId ? getLessonProgress(userId, course.id, client) : Promise.resolve([]),
-    userId ? getActivityProgress(userId, course.id, client) : Promise.resolve([]),
-    userId ? getUserSubmissions(userId, null, client) : Promise.resolve([]),
-  ]);
+  const orderedPhases = (course.phases || [])
+    .slice()
+    .sort((a, b) => Number(a.position || 0) - Number(b.position || 0) || String(a.id).localeCompare(String(b.id)))
+    .map((p) => ({
+      ...p,
+      activities: (p.activities || [])
+        .slice()
+        .sort((a, b) => Number(a.position || 0) - Number(b.position || 0)),
+      lessons: (p.lessons || [])
+        .slice()
+        .sort((a, b) => Number(a.position || 0) - Number(b.position || 0) || String(a.id).localeCompare(String(b.id))),
+    }));
+
+  const allLessonIds = orderedPhases.flatMap((p) => (p.lessons || []).map((l) => l.id));
+
+  const [enrollments, lessonProgress, activityProgress, submissions, lessonAssignments, lessonAssignmentSubmissions] =
+    await Promise.all([
+      userId ? getCourseEnrollments(userId, client) : Promise.resolve([]),
+      userId ? getLessonProgress(userId, course.id, client) : Promise.resolve([]),
+      userId ? getActivityProgress(userId, course.id, client) : Promise.resolve([]),
+      userId ? getUserSubmissions(userId, null, client) : Promise.resolve([]),
+      getCourseLessonAssignments(allLessonIds, { includeDrafts, client }),
+      userId ? getLearnerCourseAssignmentSubmissions(course.id, userId, client) : Promise.resolve([]),
+    ]);
 
   const enrollment = enrollments.find((e) => e.courseId === course.id) || null;
   if (requireEnrollment && !enrollment) {
@@ -69,19 +92,6 @@ export async function resolveCourseHierarchy({
     : [];
   const quizAttempts = attemptsNested.flat();
 
-  const orderedPhases = (course.phases || [])
-    .slice()
-    .sort((a, b) => Number(a.position || 0) - Number(b.position || 0))
-    .map((p) => ({
-      ...p,
-      activities: (p.activities || [])
-        .slice()
-        .sort((a, b) => Number(a.position || 0) - Number(b.position || 0)),
-      lessons: (p.lessons || [])
-        .slice()
-        .sort((a, b) => Number(a.position || 0) - Number(b.position || 0)),
-    }));
-
   const normalizedCourse = /** @type {import('../types/kord.d.ts').Course} */ ({
     ...course,
     phases: orderedPhases,
@@ -94,6 +104,15 @@ export async function resolveCourseHierarchy({
     quizAttempts,
     challenges,
     submissions,
+    lessonAssignments,
+    lessonAssignmentSubmissions,
+    enrollment,
+  });
+
+  const { lessonLockById, unapprovedAssignmentsByLessonId } = computeLessonLockState({
+    orderedPhases,
+    lessonAssignments,
+    lessonAssignmentSubmissions,
     enrollment,
   });
 
@@ -141,6 +160,9 @@ export async function resolveCourseHierarchy({
   let prevLesson = null;
   let nextLesson = null;
 
+  /** @type {import('../types/kord.d.ts').LessonAccessResult | null} */
+  let lessonAccess = null;
+
   if (lessonId !== null) {
     if (!phase) {
       return {
@@ -159,6 +181,25 @@ export async function resolveCourseHierarchy({
         enrollment,
         courseProgress,
       };
+    }
+    if (userId && requireEnrollment) {
+      lessonAccess = await canAccessLesson(lessonId, client);
+      if (!lessonAccess.allowed) {
+        return {
+          status: /** @type {const} */ ('lesson_locked'),
+          course: normalizedCourse,
+          orderedPhases,
+          flattenedLessons,
+          phase,
+          enrollment,
+          courseProgress,
+          blockingLessonId: lessonAccess.blockingLessonId,
+          blockingLessonTitle: lessonAccess.blockingLessonTitle,
+          blockingPhaseId: lessonAccess.blockingPhaseId,
+          blockingAssignmentIds: lessonAccess.blockingAssignmentIds || [],
+          reason: lessonAccess.reason,
+        };
+      }
     }
     const gIdx = flattenedLessons.findIndex(
       (item) => item.phase.id === phase.id && item.lesson.id === lessonId
@@ -193,12 +234,26 @@ export async function resolveCourseHierarchy({
     challenges,
     quizAttempts,
     submissions,
+    lessonAssignments,
+    lessonAssignmentSubmissions,
+    lessonLockById,
+    unapprovedAssignmentsByLessonId,
+    lessonAccess,
   };
 }
 
 /**
  * @param {{
- *   ctx: Awaited<ReturnType<typeof resolveCourseHierarchy>>;
+ *   ctx: Awaited<ReturnType<typeof resolveCourseHierarchy>> | {
+ *     status: string;
+ *     course?: Partial<import('../types/kord.d.ts').Course> | null;
+ *     phase?: import('../types/kord.d.ts').Phase | null;
+ *     blockingLessonId?: string | null;
+ *     blockingLessonTitle?: string | null;
+ *     blockingPhaseId?: string | null;
+ *     blockingAssignmentIds?: string[];
+ *     reason?: string;
+ *   };
  *   userId: string;
  *   targetUrlAfterEnroll?: string;
  *   navigate: (path: string) => Promise<void>;
@@ -218,8 +273,9 @@ export function renderHierarchyGuard({ ctx, userId, targetUrlAfterEnroll, naviga
     };
   }
 
-  if (ctx.status === 'enrollment_required' && ctx.course) {
+  if (ctx.status === 'enrollment_required' && ctx.course?.id) {
     const course = ctx.course;
+    const courseId = String(course.id);
     return {
       html: `
         <div style="margin-bottom:14px;">
@@ -244,7 +300,7 @@ export function renderHierarchyGuard({ ctx, userId, targetUrlAfterEnroll, naviga
           btn.disabled = true;
           btn.textContent = 'Enrolling…';
           try {
-            await enrollInCourse(userId, course.id);
+            await enrollInCourse(userId, courseId);
             showToast(`Enrolled in ${course.title}!`, 'success');
             navigate(targetUrlAfterEnroll || `/courses/${course.slug}`);
           } catch (err) {
@@ -280,6 +336,39 @@ export function renderHierarchyGuard({ ctx, userId, targetUrlAfterEnroll, naviga
           <a href="/courses/${escapeHtml(ctx.course.slug)}/phases/${escapeHtml(ctx.phase.id)}" data-link class="btn btn-primary btn-sm">Return to Phase Overview</a>
           <a href="/courses/${escapeHtml(ctx.course.slug)}" data-link class="btn btn-secondary btn-sm">Course Details</a>
         </div>`,
+      bind() {},
+    };
+  }
+
+  if (ctx.status === 'lesson_locked' && ctx.course) {
+    const blockingUrl =
+      ctx.blockingPhaseId && ctx.blockingLessonId
+        ? `/courses/${escapeHtml(ctx.course.slug)}/phases/${escapeHtml(ctx.blockingPhaseId)}/lessons/${escapeHtml(ctx.blockingLessonId)}`
+        : `/courses/${escapeHtml(ctx.course.slug)}`;
+    const blockingTitle = ctx.blockingLessonTitle || 'the previous lesson';
+    return {
+      html: `
+        <div style="margin-bottom:14px;">
+          <a href="/courses/${escapeHtml(ctx.course.slug)}" data-link style="font-size:14px; font-weight:500;">← Back to course overview</a>
+        </div>
+        <div class="card la-locked-guard" style="max-width:660px; margin:24px auto; display:flex; flex-direction:column; gap:14px;">
+          <div>
+            <span class="status-tag status-amber">Locked progression gate</span>
+          </div>
+          <h1 class="page-title" style="font-size:1.35rem;">Complete the required assignment in ${escapeHtml(blockingTitle)} first</h1>
+          <p style="font-size:14.5px; color:var(--color-text-secondary); line-height:1.55;">
+            This lesson is locked until your required assignment submission in <strong>${escapeHtml(blockingTitle)}</strong> has been reviewed and approved by an administrator.
+          </p>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <a href="${blockingUrl}" data-link class="btn btn-primary">Go to ${escapeHtml(blockingTitle)} →</a>
+            ${
+              ctx.phase
+                ? `<a href="/courses/${escapeHtml(ctx.course.slug)}/phases/${escapeHtml(ctx.phase.id)}" data-link class="btn btn-secondary">Back to Phase Overview</a>`
+                : ''
+            }
+          </div>
+        </div>
+      `,
       bind() {},
     };
   }

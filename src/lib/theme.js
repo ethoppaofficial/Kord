@@ -17,6 +17,7 @@ export function normalizeTheme(value) {
   return value === 'light' || value === 'dark' ? value : null;
 }
 
+/** @param {string} key */
 function safeStorageGet(key) {
   try {
     return typeof window !== 'undefined' && window.localStorage
@@ -27,6 +28,10 @@ function safeStorageGet(key) {
   }
 }
 
+/**
+ * @param {string} key
+ * @param {string} value
+ */
 function safeStorageSet(key, value) {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -119,6 +124,7 @@ function ensureSystemMediaListener() {
   try {
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      /** @param {MediaQueryListEvent} ev */
       const handler = (ev) => {
         if (currentSource === 'system' && !normalizeTheme(safeStorageGet(THEME_STORAGE_KEY))) {
           applyThemeToDocument(ev.matches ? 'dark' : 'light');

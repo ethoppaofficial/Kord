@@ -262,6 +262,14 @@ export async function renderExplorePage({ session, supabaseClient }) {
 
     if (sections.trim()) return sections;
 
+    if (skills.length === 0 && allCourses.length === 0) {
+      return renderEmptyState({
+        title: 'New curriculum in preparation',
+        message: 'No active skills or courses are published yet while the updated curriculum is prepared.',
+        actionHtml: `<a href="/dashboard" data-link class="btn btn-secondary btn-sm">Return to dashboard</a>`,
+      });
+    }
+
     return renderEmptyState({
       title: 'No matching courses or competencies',
       message: 'Try clearing your search term or adjusting the category, level, and course availability filters.',
@@ -275,8 +283,8 @@ export async function renderExplorePage({ session, supabaseClient }) {
     html: `
       <div class="page-header">
         <div>
-          <h1 class="page-title">Explore Skills &amp; Flagship Courses</h1>
-          <p class="page-subtitle">Start with Kord's complete multi-module courses or browse ${skills.length} competencies across ${categories.length} categories.</p>
+          <h1 class="page-title">Explore Skills &amp; Courses</h1>
+          <p class="page-subtitle">Browse ${allCourses.length} published ${allCourses.length === 1 ? 'course' : 'courses'} and ${skills.length} competencies across ${categories.length} categories.</p>
         </div>
         <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
           <span class="mono-num" id="explore-count" style="font-size:13px; color:var(--color-text-muted);">

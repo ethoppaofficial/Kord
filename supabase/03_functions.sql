@@ -55,6 +55,7 @@ security definer
 set search_path = public
 as $$
 declare
+  v_skill_pub text;
   v_pub_courses integer := 0;
   v_verified_courses integer := 0;
   v_any_practical_course boolean := false;
@@ -67,7 +68,11 @@ begin
     return;
   end if;
 
-  if not exists (select 1 from public.skills where id = p_skill_id) then
+  select publication_status into v_skill_pub
+  from public.skills
+  where id = p_skill_id;
+
+  if not found or v_skill_pub = 'archived' then
     return;
   end if;
 
@@ -104,6 +109,7 @@ begin
       and s.status = 'approved'
       and ch.skill_id = p_skill_id
       and ch.course_id is null
+      and coalesce(ch.publication_status, 'published') = 'published'
   ) into v_any_standalone_approved;
 
   select (
@@ -155,6 +161,7 @@ begin
       join public.courses c on c.id = ce.course_id
       left join public.course_skills cs on cs.course_id = c.id
       where ce.user_id = p_user_id
+        and c.publication_status <> 'archived'
         and (c.skill_id = p_skill_id or cs.skill_id = p_skill_id)
     )
   ) into v_any_declared;
@@ -183,6 +190,208 @@ $$;
 
 revoke all on function public.recompute_user_skill_level(uuid, uuid) from public, anon, authenticated;
 
+-- Authoritative sequential lesson progression gate check
+create or replace function public.can_access_lesson(
+  p_lesson_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_profile public.profiles;
+  v_lesson public.lessons;
+  v_phase public.phases;
+  v_course public.courses;
+  v_enr public.course_enrollments;
+  v_target_phase_pos integer;
+  v_target_lesson_pos integer;
+  v_prior record;
+  v_blocking_ids uuid[];
+  v_current_unapproved uuid[];
+begin
+  if v_uid is null then
+    return jsonb_build_object(
+      'allowed', false,
+      'reason', 'authentication_required',
+      'courseId', null,
+      'blockingLessonId', null,
+      'blockingLessonTitle', null,
+      'blockingPhaseId', null,
+      'blockingAssignmentIds', '[]'::jsonb,
+      'unapprovedCurrentAssignmentIds', '[]'::jsonb
+    );
+  end if;
+
+  select * into v_profile from public.profiles where id = v_uid;
+  if not found or v_profile.account_status <> 'active' then
+    return jsonb_build_object(
+      'allowed', false,
+      'reason', 'account_inactive',
+      'courseId', null,
+      'blockingLessonId', null,
+      'blockingLessonTitle', null,
+      'blockingPhaseId', null,
+      'blockingAssignmentIds', '[]'::jsonb,
+      'unapprovedCurrentAssignmentIds', '[]'::jsonb
+    );
+  end if;
+
+  select * into v_lesson from public.lessons where id = p_lesson_id;
+  if not found then
+    return jsonb_build_object(
+      'allowed', false,
+      'reason', 'lesson_not_found',
+      'courseId', null,
+      'blockingLessonId', null,
+      'blockingLessonTitle', null,
+      'blockingPhaseId', null,
+      'blockingAssignmentIds', '[]'::jsonb,
+      'unapprovedCurrentAssignmentIds', '[]'::jsonb
+    );
+  end if;
+
+  select * into v_phase from public.phases where id = v_lesson.phase_id;
+  select * into v_course from public.courses where id = v_phase.course_id;
+
+  if public.is_admin() then
+    return jsonb_build_object(
+      'allowed', true,
+      'reason', 'admin',
+      'courseId', v_course.id,
+      'blockingLessonId', null,
+      'blockingLessonTitle', null,
+      'blockingPhaseId', null,
+      'blockingAssignmentIds', '[]'::jsonb,
+      'unapprovedCurrentAssignmentIds', '[]'::jsonb
+    );
+  end if;
+
+  if v_lesson.publication_status <> 'published'
+     or v_phase.publication_status <> 'published'
+     or v_course.publication_status <> 'published' then
+    return jsonb_build_object(
+      'allowed', false,
+      'reason', 'lesson_unpublished',
+      'courseId', v_course.id,
+      'blockingLessonId', null,
+      'blockingLessonTitle', null,
+      'blockingPhaseId', null,
+      'blockingAssignmentIds', '[]'::jsonb,
+      'unapprovedCurrentAssignmentIds', '[]'::jsonb
+    );
+  end if;
+
+  select * into v_enr
+  from public.course_enrollments ce
+  where ce.user_id = v_uid
+    and ce.course_id = v_course.id
+    and ce.status in ('active', 'completed');
+
+  if not found then
+    return jsonb_build_object(
+      'allowed', false,
+      'reason', 'enrollment_required',
+      'courseId', v_course.id,
+      'blockingLessonId', null,
+      'blockingLessonTitle', null,
+      'blockingPhaseId', null,
+      'blockingAssignmentIds', '[]'::jsonb,
+      'unapprovedCurrentAssignmentIds', '[]'::jsonb
+    );
+  end if;
+
+  v_target_phase_pos := v_phase.position;
+  v_target_lesson_pos := v_lesson.position;
+
+  for v_prior in
+    select
+      l.id as lesson_id,
+      l.title as lesson_title,
+      l.phase_id as phase_id,
+      p.position as phase_pos,
+      l.position as lesson_pos
+    from public.lessons l
+    join public.phases p on p.id = l.phase_id
+    where p.course_id = v_course.id
+      and p.publication_status = 'published'
+      and l.publication_status = 'published'
+      and (
+        (p.position, p.id, l.position, l.id)
+        < (v_target_phase_pos, v_phase.id, v_target_lesson_pos, v_lesson.id)
+      )
+    order by p.position asc, p.id asc, l.position asc, l.id asc
+  loop
+    select array_agg(a.id order by a.position asc, a.created_at asc)
+    into v_blocking_ids
+    from public.lesson_assignments a
+    where a.lesson_id = v_prior.lesson_id
+      and a.publication_status = 'published'
+      and a.required = true
+      and not exists (
+        select 1
+        from public.lesson_assignment_submissions s
+        where s.assignment_id = a.id
+          and s.user_id = v_uid
+          and s.status = 'approved'
+      )
+      and not (
+        v_enr.completion_state in ('completed', 'completed_verified')
+        and v_enr.completed_at is not null
+        and v_enr.completed_at < a.created_at
+      );
+
+    if v_blocking_ids is not null and array_length(v_blocking_ids, 1) > 0 then
+      return jsonb_build_object(
+        'allowed', false,
+        'reason', 'prior_assignment_unapproved',
+        'courseId', v_course.id,
+        'blockingLessonId', v_prior.lesson_id,
+        'blockingLessonTitle', v_prior.lesson_title,
+        'blockingPhaseId', v_prior.phase_id,
+        'blockingAssignmentIds', to_jsonb(v_blocking_ids),
+        'unapprovedCurrentAssignmentIds', '[]'::jsonb
+      );
+    end if;
+  end loop;
+
+  select coalesce(array_agg(a.id order by a.position asc, a.created_at asc), array[]::uuid[])
+  into v_current_unapproved
+  from public.lesson_assignments a
+  where a.lesson_id = v_lesson.id
+    and a.publication_status = 'published'
+    and a.required = true
+    and not exists (
+      select 1
+      from public.lesson_assignment_submissions s
+      where s.assignment_id = a.id
+        and s.user_id = v_uid
+        and s.status = 'approved'
+    )
+    and not (
+      v_enr.completion_state in ('completed', 'completed_verified')
+      and v_enr.completed_at is not null
+      and v_enr.completed_at < a.created_at
+    );
+
+  return jsonb_build_object(
+    'allowed', true,
+    'reason', 'ok',
+    'courseId', v_course.id,
+    'blockingLessonId', null,
+    'blockingLessonTitle', null,
+    'blockingPhaseId', null,
+    'blockingAssignmentIds', '[]'::jsonb,
+    'unapprovedCurrentAssignmentIds', to_jsonb(v_current_unapproved)
+  );
+end;
+$$;
+
+revoke all on function public.can_access_lesson(uuid) from public, anon;
+grant execute on function public.can_access_lesson(uuid) to authenticated;
+
 -- INTERNAL ONLY: evaluates published course requirements & skill progression
 create or replace function public.evaluate_course_and_skill_progression(
   p_user_id uuid,
@@ -203,12 +412,15 @@ declare
   v_done_activities integer := 0;
   v_req_quizzes integer := 0;
   v_passed_quizzes integer := 0;
+  v_req_lesson_assignments integer := 0;
+  v_approved_lesson_assignments integer := 0;
   v_req_challenges integer := 0;
   v_submitted_challenges integer := 0;
   v_approved_challenges integer := 0;
   v_lessons_ok boolean := false;
   v_activities_ok boolean := true;
   v_quizzes_ok boolean := false;
+  v_assignments_ok boolean := true;
   v_challenges_sub_ok boolean := true;
   v_practical_approved boolean := false;
   v_instructional_done boolean := false;
@@ -216,6 +428,8 @@ declare
   v_completion_state text := 'in_progress';
   v_course_done boolean := false;
   v_has_content boolean := false;
+  v_prev_completion_state text := 'in_progress';
+  v_prev_completed_at timestamptz := null;
   v_skill_rec record;
 begin
   select skill_id, coalesce(completion_rules, '{}'::jsonb), publication_status
@@ -227,10 +441,16 @@ begin
     return;
   end if;
 
-  if not exists (
-    select 1 from public.course_enrollments
-    where user_id = p_user_id and course_id = p_course_id
-  ) then
+  select ce.completion_state, ce.completed_at
+  into v_prev_completion_state, v_prev_completed_at
+  from public.course_enrollments ce
+  where ce.user_id = p_user_id and ce.course_id = p_course_id;
+
+  if not found then
+    return;
+  end if;
+
+  if v_course_pub = 'archived' then
     return;
   end if;
 
@@ -313,10 +533,44 @@ begin
       and qa.review_status in ('auto_graded', 'reviewed', 'graded')
       and (qa.passed = true or (q.pass_percent is null and qa.passed is null));
 
+    select count(*) into v_req_lesson_assignments
+    from public.lesson_assignments la
+    join public.lessons l on l.id = la.lesson_id
+    join public.phases p on p.id = l.phase_id
+    where p.course_id = p_course_id
+      and p.publication_status = 'published'
+      and l.publication_status = 'published'
+      and la.publication_status = 'published'
+      and la.required = true
+      and not (
+        v_prev_completion_state in ('completed', 'completed_verified')
+        and v_prev_completed_at is not null
+        and v_prev_completed_at < la.created_at
+      );
+
+    select count(distinct la.id) into v_approved_lesson_assignments
+    from public.lesson_assignments la
+    join public.lessons l on l.id = la.lesson_id
+    join public.phases p on p.id = l.phase_id
+    join public.lesson_assignment_submissions s on s.assignment_id = la.id
+    where p.course_id = p_course_id
+      and p.publication_status = 'published'
+      and l.publication_status = 'published'
+      and la.publication_status = 'published'
+      and la.required = true
+      and s.user_id = p_user_id
+      and s.status = 'approved'
+      and not (
+        v_prev_completion_state in ('completed', 'completed_verified')
+        and v_prev_completed_at is not null
+        and v_prev_completed_at < la.created_at
+      );
+
     select count(*) into v_req_challenges
     from public.challenges c
     where c.course_id = p_course_id
       and c.is_required = true
+      and coalesce(c.publication_status, 'published') = 'published'
       and (
         c.phase_id is null
         or exists (
@@ -330,6 +584,7 @@ begin
     join public.challenges c on c.id = s.challenge_id
     where c.course_id = p_course_id
       and c.is_required = true
+      and coalesce(c.publication_status, 'published') = 'published'
       and (
         c.phase_id is null
         or exists (
@@ -344,6 +599,7 @@ begin
     join public.challenges c on c.id = s.challenge_id
     where c.course_id = p_course_id
       and c.is_required = true
+      and coalesce(c.publication_status, 'published') = 'published'
       and (
         c.phase_id is null
         or exists (
@@ -354,14 +610,15 @@ begin
       and s.user_id = p_user_id
       and s.status = 'approved';
 
-    v_has_content := (v_req_lessons + v_req_activities + v_req_quizzes + v_req_challenges) > 0;
+    v_has_content := (v_req_lessons + v_req_activities + v_req_quizzes + v_req_lesson_assignments + v_req_challenges) > 0;
     v_lessons_ok := coalesce((v_rules ->> 'requireAllRequiredLessons')::boolean, true) = false or v_done_lessons >= v_req_lessons;
     v_activities_ok := coalesce((v_rules ->> 'requireAllActivities')::boolean, true) = false or v_done_activities >= v_req_activities;
     v_quizzes_ok := coalesce((v_rules ->> 'requireAllAssessments')::boolean, true) = false or v_passed_quizzes >= v_req_quizzes;
+    v_assignments_ok := v_approved_lesson_assignments >= v_req_lesson_assignments;
     v_challenges_sub_ok := coalesce((v_rules ->> 'requireChallengeSubmission')::boolean, true) = false or v_submitted_challenges >= v_req_challenges;
     v_require_approval := coalesce((v_rules ->> 'requireChallengeApproval')::boolean, true);
     v_practical_approved := v_req_challenges > 0 and v_approved_challenges >= v_req_challenges;
-    v_instructional_done := v_has_content and v_lessons_ok and v_activities_ok and v_quizzes_ok;
+    v_instructional_done := v_has_content and v_lessons_ok and v_activities_ok and v_quizzes_ok and v_assignments_ok;
 
     if v_instructional_done then
       if v_req_challenges > 0 and v_require_approval then
@@ -453,6 +710,7 @@ as $$
 declare
   v_course_id uuid;
   v_phase_id uuid;
+  v_lesson_id uuid;
 begin
   if pg_trigger_depth() > 1 then
     return null;
@@ -473,6 +731,14 @@ begin
     v_phase_id := coalesce(new.phase_id, old.phase_id);
     if v_phase_id is not null then
       select course_id into v_course_id from public.phases where id = v_phase_id;
+    end if;
+  elsif tg_table_name = 'lesson_assignments' then
+    v_lesson_id := coalesce(new.lesson_id, old.lesson_id);
+    if v_lesson_id is not null then
+      select p.course_id into v_course_id
+      from public.lessons l
+      join public.phases p on p.id = l.phase_id
+      where l.id = v_lesson_id;
     end if;
   end if;
 
@@ -516,6 +782,11 @@ create trigger trg_recompute_quizzes
 drop trigger if exists trg_recompute_challenges on public.challenges;
 create trigger trg_recompute_challenges
   after insert or update or delete on public.challenges
+  for each row execute function public.trg_recompute_on_curriculum_change();
+
+drop trigger if exists trg_recompute_lesson_assignments on public.lesson_assignments;
+create trigger trg_recompute_lesson_assignments
+  after insert or update or delete on public.lesson_assignments
   for each row execute function public.trg_recompute_on_curriculum_change();
 
 -- ---------------------------------------------------------------------------
@@ -687,6 +958,7 @@ declare
   v_course_id uuid;
   v_clean_notes text := coalesce(p_notes, '');
   v_row public.lesson_progress;
+  v_access jsonb;
 begin
   if auth.uid() is null or not public.is_active_learner() then
     raise exception 'Active learner authentication required';
@@ -718,6 +990,11 @@ begin
     raise exception 'Active course enrollment required to save lesson notes';
   end if;
 
+  v_access := public.can_access_lesson(p_lesson_id);
+  if coalesce((v_access ->> 'allowed')::boolean, false) is not true then
+    raise exception 'Access to this lesson is locked until prerequisite required lesson assignments are approved';
+  end if;
+
   insert into public.lesson_progress (user_id, lesson_id, course_id, notes, completed, updated_at)
   values (auth.uid(), p_lesson_id, v_course_id, v_clean_notes, false, now())
   on conflict (user_id, lesson_id) do update set
@@ -746,6 +1023,7 @@ declare
   v_est_minutes integer := 25;
   v_completed boolean := coalesce(p_completed, true);
   v_row public.lesson_progress;
+  v_access jsonb;
 begin
   if auth.uid() is null or not public.is_active_learner() then
     raise exception 'Active learner authentication required';
@@ -772,6 +1050,30 @@ begin
       and ce.status in ('active', 'completed')
   ) then
     raise exception 'Active course enrollment required to complete lessons';
+  end if;
+
+  v_access := public.can_access_lesson(p_lesson_id);
+  if coalesce((v_access ->> 'allowed')::boolean, false) is not true then
+    raise exception 'Access to this lesson is locked until prerequisite required lesson assignments are approved';
+  end if;
+
+  if v_completed then
+    if exists (
+      select 1
+      from public.lesson_assignments a
+      where a.lesson_id = p_lesson_id
+        and a.publication_status = 'published'
+        and a.required = true
+        and not exists (
+          select 1
+          from public.lesson_assignment_submissions s
+          where s.assignment_id = a.id
+            and s.user_id = auth.uid()
+            and s.status = 'approved'
+        )
+    ) then
+      raise exception 'Complete and earn approval for all required lesson assignments before marking this lesson complete';
+    end if;
   end if;
 
   insert into public.lesson_progress (
@@ -971,6 +1273,7 @@ begin
       select 1
       from public.quizzes q
       where q.course_id = new.id
+        and q.publication_status = 'published'
         and exists (select 1 from public.questions qs where qs.quiz_id = q.id)
     ) into v_has_quiz;
     if not v_has_quiz then
@@ -985,6 +1288,7 @@ begin
       select 1
       from public.challenges ch
       where ch.course_id = new.id
+        and coalesce(ch.publication_status, 'published') = 'published'
         and jsonb_typeof(coalesce(ch.rubric, '[]'::jsonb)) = 'array'
         and jsonb_array_length(coalesce(ch.rubric, '[]'::jsonb)) >= 1
     ) into v_has_challenge;
@@ -1016,6 +1320,8 @@ as $$
 declare
   v_profile public.profiles;
   v_session public.quiz_sessions;
+  v_quiz public.quizzes;
+  v_access jsonb;
   v_now timestamptz := now();
 begin
   if auth.uid() is null then
@@ -1034,6 +1340,25 @@ begin
     raise exception 'Draft answers must be a JSON object';
   end if;
 
+  select * into v_session
+  from public.quiz_sessions
+  where id = p_session_id
+    and user_id = auth.uid()
+    and status = 'active'
+    and completed_attempt_id is null;
+
+  if not found then
+    raise exception 'Active quiz session not found';
+  end if;
+
+  select * into v_quiz from public.quizzes where id = v_session.quiz_id;
+  if found and v_quiz.lesson_id is not null then
+    v_access := public.can_access_lesson(v_quiz.lesson_id);
+    if coalesce((v_access ->> 'allowed')::boolean, false) is not true then
+      raise exception 'Access to this lesson assessment is locked until prerequisite required lesson assignments are approved';
+    end if;
+  end if;
+
   update public.quiz_sessions
   set draft_answers = coalesce(p_answers, '{}'::jsonb)
   where id = p_session_id
@@ -1041,10 +1366,6 @@ begin
     and status = 'active'
     and completed_attempt_id is null
   returning * into v_session;
-
-  if not found then
-    raise exception 'Active quiz session not found';
-  end if;
 
   return jsonb_build_object(
     'sessionId', v_session.id,
@@ -1086,6 +1407,7 @@ declare
   v_opt_len integer;
   v_perm jsonb;
   v_shuf_opts jsonb;
+  v_access jsonb;
 begin
   if auth.uid() is null then
     raise exception 'Learner authentication required';
@@ -1117,11 +1439,17 @@ begin
     ) then
       raise exception 'Module assessment is not currently published';
     end if;
-    if v_quiz.lesson_id is not null and not exists (
-      select 1 from public.lessons
-      where id = v_quiz.lesson_id and publication_status = 'published'
-    ) then
-      raise exception 'Lesson assessment is not currently published';
+    if v_quiz.lesson_id is not null then
+      if not exists (
+        select 1 from public.lessons
+        where id = v_quiz.lesson_id and publication_status = 'published'
+      ) then
+        raise exception 'Lesson assessment is not currently published';
+      end if;
+      v_access := public.can_access_lesson(v_quiz.lesson_id);
+      if coalesce((v_access ->> 'allowed')::boolean, false) is not true then
+        raise exception 'Access to this lesson assessment is locked until prerequisite required lesson assignments are approved';
+      end if;
     end if;
     if not exists (
       select 1 from public.course_enrollments
@@ -1375,6 +1703,7 @@ declare
   v_replay boolean := false;
   v_now timestamptz := now();
   v_session_qids text[] := null;
+  v_access jsonb;
 begin
   if auth.uid() is null then
     raise exception 'Learner authentication required';
@@ -1434,11 +1763,19 @@ begin
       raise exception 'Module assessment is not currently published';
     end if;
 
-    if v_quiz.lesson_id is not null and not exists (
-      select 1 from public.lessons
-      where id = v_quiz.lesson_id and publication_status = 'published'
-    ) then
-      raise exception 'Lesson assessment is not currently published';
+    if v_quiz.lesson_id is not null then
+      if not exists (
+        select 1 from public.lessons
+        where id = v_quiz.lesson_id and publication_status = 'published'
+      ) then
+        raise exception 'Lesson assessment is not currently published';
+      end if;
+      if not v_replay then
+        v_access := public.can_access_lesson(v_quiz.lesson_id);
+        if coalesce((v_access ->> 'allowed')::boolean, false) is not true then
+          raise exception 'Access to this lesson assessment is locked until prerequisite required lesson assignments are approved';
+        end if;
+      end if;
     end if;
 
     if not exists (
@@ -1826,6 +2163,10 @@ begin
   select * into v_challenge from public.challenges where id = p_challenge_id;
   if not found then
     raise exception 'Challenge not found';
+  end if;
+
+  if coalesce(v_challenge.publication_status, 'published') <> 'published' then
+    raise exception 'Challenge is not currently published';
   end if;
 
   perform pg_advisory_xact_lock(hashtext('submit_challenge:' || auth.uid()::text || ':' || p_challenge_id::text));
@@ -3781,7 +4122,9 @@ begin
   loop
     if exists (select 1 from public.lesson_progress lp where lp.lesson_id = v_extra.id)
        or exists (select 1 from public.quizzes q where q.lesson_id = v_extra.id)
-       or exists (select 1 from public.activities a where a.lesson_id = v_extra.id) then
+       or exists (select 1 from public.activities a where a.lesson_id = v_extra.id)
+       or exists (select 1 from public.lesson_assignments la where la.lesson_id = v_extra.id)
+       or exists (select 1 from public.lesson_assignment_submissions las where las.lesson_id = v_extra.id) then
       select coalesce(max(position), 0) + 1 into v_max_pos
       from public.lessons
       where phase_id = v_extra.phase_id and position > 0;
@@ -3880,4 +4223,1373 @@ $$;
 
 revoke all on function public.admin_restore_course_snapshot(uuid, uuid, text) from public, anon;
 grant execute on function public.admin_restore_course_snapshot(uuid, uuid, text) to authenticated;
+
+-- Lesson assignment authoring, learner drafts/submissions, attachments, and admin review RPCs
+
+create or replace function public.admin_upsert_lesson_assignment(
+  p_payload jsonb
+)
+returns public.lesson_assignments
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_id uuid := nullif(trim(coalesce(p_payload ->> 'id', '')), '')::uuid;
+  v_lesson_id uuid := nullif(trim(coalesce(p_payload ->> 'lessonId', p_payload ->> 'lesson_id', '')), '')::uuid;
+  v_lesson public.lessons;
+  v_existing public.lesson_assignments;
+  v_row public.lesson_assignments;
+  v_title text := trim(coalesce(p_payload ->> 'title', ''));
+  v_instructions text := trim(coalesce(p_payload ->> 'instructions', ''));
+  v_guidance text := trim(coalesce(p_payload ->> 'learnerGuidance', p_payload ->> 'learner_guidance', ''));
+  v_deliverables jsonb := coalesce(p_payload -> 'expectedDeliverables', p_payload -> 'expected_deliverables', '[]'::jsonb);
+  v_required boolean := coalesce((p_payload ->> 'required')::boolean, true);
+  v_pub_status text := coalesce(nullif(trim(coalesce(p_payload ->> 'publicationStatus', p_payload ->> 'publication_status', '')), ''), 'draft');
+  v_allow_text boolean := coalesce((p_payload ->> 'allowText')::boolean, (p_payload ->> 'allow_text')::boolean, true);
+  v_allow_files boolean := coalesce((p_payload ->> 'allowFiles')::boolean, (p_payload ->> 'allow_files')::boolean, false);
+  v_allow_links boolean := coalesce((p_payload ->> 'allowLinks')::boolean, (p_payload ->> 'allow_links')::boolean, false);
+  v_req_expl boolean := coalesce((p_payload ->> 'requireExplanation')::boolean, (p_payload ->> 'require_explanation')::boolean, false);
+  v_allowed_mimes jsonb := coalesce(p_payload -> 'allowedMimeTypes', p_payload -> 'allowed_mime_types', '[]'::jsonb);
+  v_allowed_exts jsonb := coalesce(p_payload -> 'allowedExtensions', p_payload -> 'allowed_extensions', '[]'::jsonb);
+  v_max_bytes bigint := coalesce(
+    nullif(trim(coalesce(p_payload ->> 'maxFileSizeBytes', p_payload ->> 'max_file_size_bytes', '')), '')::bigint,
+    26214400
+  );
+  v_max_attach integer := coalesce(
+    nullif(trim(coalesce(p_payload ->> 'maxAttachments', p_payload ->> 'max_attachments', '')), '')::integer,
+    5
+  );
+  v_min_text integer := greatest(0, coalesce(
+    nullif(trim(coalesce(p_payload ->> 'minTextLength', p_payload ->> 'min_text_length', '')), '')::integer,
+    20
+  ));
+  v_max_text integer := coalesce(
+    nullif(trim(coalesce(p_payload ->> 'maxTextLength', p_payload ->> 'max_text_length', '')), '')::integer,
+    20000
+  );
+  v_max_score integer := coalesce(
+    nullif(trim(coalesce(p_payload ->> 'maxScore', p_payload ->> 'max_score', '')), '')::integer,
+    20
+  );
+  v_rubric jsonb := coalesce(p_payload -> 'rubric', '[]'::jsonb);
+  v_due_at timestamptz := nullif(trim(coalesce(p_payload ->> 'dueAt', p_payload ->> 'due_at', '')), '')::timestamptz;
+  v_position integer := coalesce(
+    nullif(trim(coalesce(p_payload ->> 'position', '')), '')::integer,
+    1
+  );
+  v_crit jsonb;
+  v_rubric_sum integer := 0;
+  v_ext text;
+  v_mime text;
+  v_bucket_exts text[] := array['pdf','png','jpg','jpeg','webp','txt','md','csv','zip','docx','mp3','wav','m4a','webm','ogg','mp4','mov'];
+  v_bucket_mimes text[] := array[
+    'application/pdf','image/png','image/jpeg','image/webp','text/plain','text/markdown','text/csv',
+    'application/zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'audio/mpeg','audio/wav','audio/mp4','audio/webm','audio/ogg','video/mp4','video/webm','video/quicktime'
+  ];
+begin
+  if not public.is_admin() then
+    raise exception 'Administrator access required';
+  end if;
+
+  if v_lesson_id is null then
+    raise exception 'lesson_id is required for a lesson assignment';
+  end if;
+
+  select * into v_lesson from public.lessons where id = v_lesson_id;
+  if not found then
+    raise exception 'Target lesson not found';
+  end if;
+
+  if length(v_title) < 3 then
+    raise exception 'Assignment title must be at least 3 characters';
+  end if;
+
+  if v_pub_status not in ('draft', 'published', 'archived') then
+    raise exception 'Invalid assignment publication status';
+  end if;
+
+  if v_pub_status = 'published' and length(v_instructions) < 10 then
+    raise exception 'Published assignments require clear instructions (at least 10 characters)';
+  end if;
+
+  if not (v_allow_text or v_allow_files or v_allow_links) then
+    raise exception 'Enable at least one submission method (text, files, or external links)';
+  end if;
+
+  if v_max_bytes <= 0 or v_max_bytes > 52428800 then
+    raise exception 'max_file_size_bytes must be between 1 byte and 50 MiB (52428800 bytes)';
+  end if;
+
+  if v_max_attach < 1 or v_max_attach > 10 then
+    raise exception 'max_attachments must be between 1 and 10';
+  end if;
+
+  if v_max_text < v_min_text or v_max_text > 50000 then
+    raise exception 'max_text_length must be >= min_text_length and <= 50,000';
+  end if;
+
+  if jsonb_typeof(v_deliverables) <> 'array' then
+    raise exception 'expected_deliverables must be a JSON array';
+  end if;
+
+  if jsonb_typeof(v_allowed_exts) <> 'array' or jsonb_typeof(v_allowed_mimes) <> 'array' then
+    raise exception 'allowed_extensions and allowed_mime_types must be JSON arrays';
+  end if;
+
+  for v_ext in select lower(trim(value)) from jsonb_array_elements_text(v_allowed_exts) loop
+    if v_ext <> '' and not (v_ext = any(v_bucket_exts)) then
+      raise exception 'File extension ".%" is not supported by private evidence storage policy', v_ext;
+    end if;
+  end loop;
+
+  for v_mime in select lower(trim(value)) from jsonb_array_elements_text(v_allowed_mimes) loop
+    if v_mime <> '' and not (v_mime = any(v_bucket_mimes)) then
+      raise exception 'MIME type "%" is not supported by private evidence storage policy', v_mime;
+    end if;
+  end loop;
+
+  if jsonb_typeof(v_rubric) <> 'array' then
+    raise exception 'rubric must be a JSON array';
+  end if;
+
+  if jsonb_array_length(v_rubric) > 0 then
+    for v_crit in select value from jsonb_array_elements(v_rubric) loop
+      if trim(coalesce(v_crit ->> 'id', '')) = '' or trim(coalesce(v_crit ->> 'label', '')) = '' then
+        raise exception 'Each rubric criterion must include a non-empty id and label';
+      end if;
+      if coalesce((v_crit ->> 'maxPoints')::integer, 0) <= 0 then
+        raise exception 'Each rubric criterion must have maxPoints > 0';
+      end if;
+      v_rubric_sum := v_rubric_sum + (v_crit ->> 'maxPoints')::integer;
+    end loop;
+    v_max_score := v_rubric_sum;
+  elsif v_max_score <= 0 then
+    raise exception 'max_score must be greater than 0';
+  end if;
+
+  if v_id is not null then
+    select * into v_existing from public.lesson_assignments where id = v_id;
+    if not found then
+      raise exception 'Lesson assignment not found';
+    end if;
+    if v_existing.lesson_id <> v_lesson_id then
+      raise exception 'Cannot move an existing lesson assignment to another lesson';
+    end if;
+
+    update public.lesson_assignments
+    set position = greatest(1, v_position),
+        title = v_title,
+        instructions = v_instructions,
+        expected_deliverables = v_deliverables,
+        learner_guidance = v_guidance,
+        required = v_required,
+        publication_status = v_pub_status,
+        allow_text = v_allow_text,
+        allow_files = v_allow_files,
+        allow_links = v_allow_links,
+        require_explanation = v_req_expl,
+        allowed_mime_types = v_allowed_mimes,
+        allowed_extensions = v_allowed_exts,
+        max_file_size_bytes = v_max_bytes,
+        max_attachments = v_max_attach,
+        min_text_length = v_min_text,
+        max_text_length = v_max_text,
+        max_score = v_max_score,
+        rubric = v_rubric,
+        due_at = v_due_at,
+        version_number = v_existing.version_number + 1,
+        updated_by = auth.uid(),
+        updated_at = now()
+    where id = v_id
+    returning * into v_row;
+
+    perform public.record_admin_audit_log(
+      'lesson_assignment_updated',
+      'lesson_assignments',
+      v_row.id::text,
+      jsonb_build_object('title', v_existing.title, 'required', v_existing.required, 'publicationStatus', v_existing.publication_status, 'version', v_existing.version_number),
+      jsonb_build_object('title', v_row.title, 'required', v_row.required, 'publicationStatus', v_row.publication_status, 'version', v_row.version_number)
+    );
+  else
+    select coalesce(max(position), 0) + 1 into v_position
+    from public.lesson_assignments
+    where lesson_id = v_lesson_id;
+
+    insert into public.lesson_assignments (
+      lesson_id, position, title, instructions, expected_deliverables, learner_guidance,
+      required, publication_status, allow_text, allow_files, allow_links, require_explanation,
+      allowed_mime_types, allowed_extensions, max_file_size_bytes, max_attachments,
+      min_text_length, max_text_length, max_score, rubric, due_at,
+      version_number, created_by, updated_by
+    )
+    values (
+      v_lesson_id, greatest(1, v_position), v_title, v_instructions, v_deliverables, v_guidance,
+      v_required, v_pub_status, v_allow_text, v_allow_files, v_allow_links, v_req_expl,
+      v_allowed_mimes, v_allowed_exts, v_max_bytes, v_max_attach,
+      v_min_text, v_max_text, v_max_score, v_rubric, v_due_at,
+      1, auth.uid(), auth.uid()
+    )
+    returning * into v_row;
+
+    perform public.record_admin_audit_log(
+      'lesson_assignment_created',
+      'lesson_assignments',
+      v_row.id::text,
+      null,
+      jsonb_build_object('lessonId', v_row.lesson_id, 'title', v_row.title, 'required', v_row.required, 'publicationStatus', v_row.publication_status)
+    );
+  end if;
+
+  return v_row;
+end;
+$$;
+
+revoke all on function public.admin_upsert_lesson_assignment(jsonb) from public, anon;
+grant execute on function public.admin_upsert_lesson_assignment(jsonb) to authenticated;
+
+create or replace function public.admin_delete_or_archive_lesson_assignment(
+  p_assignment_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_existing public.lesson_assignments;
+  v_has_subs boolean := false;
+begin
+  if not public.is_admin() then
+    raise exception 'Administrator access required';
+  end if;
+
+  select * into v_existing from public.lesson_assignments where id = p_assignment_id;
+  if not found then
+    raise exception 'Lesson assignment not found';
+  end if;
+
+  select exists (
+    select 1 from public.lesson_assignment_submissions where assignment_id = p_assignment_id
+  ) into v_has_subs;
+
+  if v_has_subs then
+    update public.lesson_assignments
+    set publication_status = 'archived',
+        updated_by = auth.uid(),
+        updated_at = now()
+    where id = p_assignment_id;
+
+    perform public.record_admin_audit_log(
+      'lesson_assignment_archived',
+      'lesson_assignments',
+      p_assignment_id::text,
+      jsonb_build_object('publicationStatus', v_existing.publication_status),
+      jsonb_build_object('publicationStatus', 'archived', 'reason', 'Preserved existing learner submissions')
+    );
+
+    return jsonb_build_object('action', 'archived', 'id', p_assignment_id);
+  end if;
+
+  delete from public.lesson_assignments where id = p_assignment_id;
+
+  perform public.record_admin_audit_log(
+    'lesson_assignment_deleted',
+    'lesson_assignments',
+    p_assignment_id::text,
+    jsonb_build_object('lessonId', v_existing.lesson_id, 'title', v_existing.title),
+    null
+  );
+
+  return jsonb_build_object('action', 'deleted', 'id', p_assignment_id);
+end;
+$$;
+
+revoke all on function public.admin_delete_or_archive_lesson_assignment(uuid) from public, anon;
+grant execute on function public.admin_delete_or_archive_lesson_assignment(uuid) to authenticated;
+
+create or replace function public.save_lesson_assignment_draft(
+  p_payload jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_assignment_id uuid := nullif(trim(coalesce(p_payload ->> 'assignmentId', p_payload ->> 'assignment_id', '')), '')::uuid;
+  v_assignment public.lesson_assignments;
+  v_lesson public.lessons;
+  v_phase public.phases;
+  v_course public.courses;
+  v_access jsonb;
+  v_response_text text := coalesce(p_payload ->> 'responseText', p_payload ->> 'response_text', '');
+  v_links jsonb := coalesce(p_payload -> 'externalLinks', p_payload -> 'external_links', '[]'::jsonb);
+  v_explanation text := trim(coalesce(p_payload ->> 'explanation', ''));
+  v_link_elem text;
+  v_clean_links jsonb := '[]'::jsonb;
+  v_draft public.lesson_assignment_submissions;
+  v_files jsonb := '[]'::jsonb;
+begin
+  if v_uid is null or not public.is_active_learner() then
+    raise exception 'Active learner authentication required';
+  end if;
+
+  if v_assignment_id is null then
+    raise exception 'assignmentId is required';
+  end if;
+
+  select * into v_assignment from public.lesson_assignments where id = v_assignment_id;
+  if not found or v_assignment.publication_status <> 'published' then
+    raise exception 'Published lesson assignment not found';
+  end if;
+
+  select * into v_lesson from public.lessons where id = v_assignment.lesson_id;
+  select * into v_phase from public.phases where id = v_lesson.phase_id;
+  select * into v_course from public.courses where id = v_phase.course_id;
+
+  v_access := public.can_access_lesson(v_lesson.id);
+  if coalesce((v_access ->> 'allowed')::boolean, false) is not true then
+    raise exception 'Access to this lesson is locked until prerequisite required lesson assignments are approved';
+  end if;
+
+  if length(v_response_text) > 0 and not v_assignment.allow_text then
+    raise exception 'Written text responses are not enabled for this assignment';
+  end if;
+
+  if length(v_response_text) > v_assignment.max_text_length then
+    raise exception 'Written response exceeds the maximum length of % characters', v_assignment.max_text_length;
+  end if;
+
+  if jsonb_typeof(v_links) <> 'array' then
+    raise exception 'externalLinks must be a JSON array';
+  end if;
+
+  if jsonb_array_length(v_links) > 0 then
+    if not v_assignment.allow_links then
+      raise exception 'External links are not enabled for this assignment';
+    end if;
+    if jsonb_array_length(v_links) > 10 then
+      raise exception 'Maximum of 10 external links allowed';
+    end if;
+    for v_link_elem in select trim(value) from jsonb_array_elements_text(v_links) loop
+      if v_link_elem <> '' then
+        if length(v_link_elem) > 1000 or v_link_elem !~* '^https?://' then
+          raise exception 'Every external link must begin with https:// or http://';
+        end if;
+        v_clean_links := v_clean_links || to_jsonb(v_link_elem);
+      end if;
+    end loop;
+  end if;
+
+  if length(v_explanation) > 5000 then
+    raise exception 'Explanation cannot exceed 5,000 characters';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('la_sub:' || v_uid::text || ':' || v_assignment.id::text));
+  perform set_config('app.lesson_assignment_rpc', '1', true);
+
+  insert into public.lesson_assignment_submissions (
+    assignment_id, user_id, course_id, lesson_id, version_number, status,
+    response_text, external_links, explanation, updated_at
+  )
+  values (
+    v_assignment.id, v_uid, v_course.id, v_lesson.id, 0, 'draft',
+    v_response_text, v_clean_links, v_explanation, now()
+  )
+  on conflict (assignment_id, user_id) where status = 'draft' do update set
+    response_text = excluded.response_text,
+    external_links = excluded.external_links,
+    explanation = excluded.explanation,
+    updated_at = now()
+  returning * into v_draft;
+
+  select coalesce(jsonb_agg(to_jsonb(f) order by f.uploaded_at asc), '[]'::jsonb)
+  into v_files
+  from public.lesson_assignment_submission_files f
+  where f.submission_id = v_draft.id;
+
+  return jsonb_build_object(
+    'submission', to_jsonb(v_draft),
+    'files', v_files
+  );
+end;
+$$;
+
+revoke all on function public.save_lesson_assignment_draft(jsonb) from public, anon;
+grant execute on function public.save_lesson_assignment_draft(jsonb) to authenticated;
+
+create or replace function public.attach_lesson_assignment_file(
+  p_payload jsonb
+)
+returns public.lesson_assignment_submission_files
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_assignment_id uuid := nullif(trim(coalesce(p_payload ->> 'assignmentId', p_payload ->> 'assignment_id', '')), '')::uuid;
+  v_storage_path text := trim(coalesce(p_payload ->> 'storagePath', p_payload ->> 'storage_path', ''));
+  v_orig_name text := trim(coalesce(p_payload ->> 'originalFilename', p_payload ->> 'original_filename', ''));
+  v_safe_name text := trim(coalesce(p_payload ->> 'safeFilename', p_payload ->> 'safe_filename', ''));
+  v_declared_mime text := lower(trim(coalesce(p_payload ->> 'mimeType', p_payload ->> 'detected_mime_type', '')));
+  v_checksum text := trim(coalesce(p_payload ->> 'checksum', ''));
+  v_assignment public.lesson_assignments;
+  v_lesson public.lessons;
+  v_phase public.phases;
+  v_access jsonb;
+  v_draft public.lesson_assignment_submissions;
+  v_obj record;
+  v_obj_size bigint := 0;
+  v_obj_mime text;
+  v_ext text;
+  v_current_count integer := 0;
+  v_file_row public.lesson_assignment_submission_files;
+  v_bucket_exts text[] := array['pdf','png','jpg','jpeg','webp','txt','md','csv','zip','docx','mp3','wav','m4a','webm','ogg','mp4','mov'];
+begin
+  if v_uid is null or not public.is_active_learner() then
+    raise exception 'Active learner authentication required';
+  end if;
+
+  if v_assignment_id is null or v_storage_path = '' then
+    raise exception 'assignmentId and storagePath are required';
+  end if;
+
+  select * into v_assignment from public.lesson_assignments where id = v_assignment_id;
+  if not found or v_assignment.publication_status <> 'published' then
+    raise exception 'Published lesson assignment not found';
+  end if;
+
+  if not v_assignment.allow_files then
+    raise exception 'File attachments are not enabled for this assignment';
+  end if;
+
+  select * into v_lesson from public.lessons where id = v_assignment.lesson_id;
+  select * into v_phase from public.phases where id = v_lesson.phase_id;
+
+  v_access := public.can_access_lesson(v_lesson.id);
+  if coalesce((v_access ->> 'allowed')::boolean, false) is not true then
+    raise exception 'Access to this lesson is locked until prerequisite required lesson assignments are approved';
+  end if;
+
+  if position('..' in v_storage_path) > 0
+     or left(v_storage_path, 1) = '/'
+     or split_part(v_storage_path, '/', 1) <> v_uid::text
+     or split_part(v_storage_path, '/', 2) <> 'lesson-assignments'
+     or coalesce(array_length(string_to_array(v_storage_path, '/'), 1), 0) < 4 then
+    raise exception 'Invalid learner-scoped lesson assignment storage path';
+  end if;
+
+  select o.id, o.owner, o.owner_id, o.metadata
+  into v_obj
+  from storage.objects o
+  where o.bucket_id = 'evidence' and o.name = v_storage_path;
+
+  if not found then
+    raise exception 'Uploaded file not found in private evidence storage';
+  end if;
+
+  if (v_obj.owner is not null and v_obj.owner <> v_uid)
+     or (nullif(v_obj.owner_id, '') is not null and v_obj.owner_id <> v_uid::text) then
+    raise exception 'Uploaded file is not owned by the current learner';
+  end if;
+
+  v_ext := lower(coalesce(nullif(regexp_replace(v_storage_path, '^.*\.', ''), v_storage_path), ''));
+  if v_ext = '' or not (v_ext = any(v_bucket_exts)) then
+    raise exception 'File extension ".%" is not permitted by storage policy', v_ext;
+  end if;
+
+  if jsonb_typeof(v_assignment.allowed_extensions) = 'array' and jsonb_array_length(v_assignment.allowed_extensions) > 0 then
+    if not exists (
+      select 1 from jsonb_array_elements_text(v_assignment.allowed_extensions) e where lower(trim(e)) = v_ext
+    ) then
+      raise exception 'File extension ".%" is not permitted for this assignment', v_ext;
+    end if;
+  end if;
+
+  if coalesce(v_obj.metadata ->> 'size', '') ~ '^\d+$' then
+    v_obj_size := (v_obj.metadata ->> 'size')::bigint;
+  elsif coalesce(p_payload ->> 'fileSizeBytes', p_payload ->> 'file_size_bytes', '') ~ '^\d+$' then
+    v_obj_size := (coalesce(p_payload ->> 'fileSizeBytes', p_payload ->> 'file_size_bytes'))::bigint;
+  end if;
+
+  if v_obj_size <= 0 or v_obj_size > v_assignment.max_file_size_bytes then
+    raise exception 'Uploaded file exceeds the maximum allowed size (% bytes)', v_assignment.max_file_size_bytes;
+  end if;
+
+  v_obj_mime := lower(coalesce(nullif(trim(coalesce(v_obj.metadata ->> 'mimetype', '')), ''), v_declared_mime));
+  if jsonb_typeof(v_assignment.allowed_mime_types) = 'array' and jsonb_array_length(v_assignment.allowed_mime_types) > 0 then
+    if v_obj_mime = '' or not exists (
+      select 1 from jsonb_array_elements_text(v_assignment.allowed_mime_types) m where lower(trim(m)) = v_obj_mime
+    ) then
+      raise exception 'File MIME type "%" is not permitted for this assignment', coalesce(nullif(v_obj_mime, ''), 'unknown');
+    end if;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('la_sub:' || v_uid::text || ':' || v_assignment.id::text));
+  perform set_config('app.lesson_assignment_rpc', '1', true);
+
+  insert into public.lesson_assignment_submissions (
+    assignment_id, user_id, course_id, lesson_id, version_number, status
+  )
+  values (
+    v_assignment.id, v_uid, v_phase.course_id, v_lesson.id, 0, 'draft'
+  )
+  on conflict (assignment_id, user_id) where status = 'draft' do update set
+    updated_at = now()
+  returning * into v_draft;
+
+  select count(*) into v_current_count
+  from public.lesson_assignment_submission_files
+  where submission_id = v_draft.id;
+
+  if v_current_count >= v_assignment.max_attachments then
+    raise exception 'Maximum attachment count (%) reached for this assignment', v_assignment.max_attachments;
+  end if;
+
+  if exists (
+    select 1 from public.lesson_assignment_submission_files where storage_path = v_storage_path
+  ) then
+    raise exception 'Uploaded file path is already attached to a submission';
+  end if;
+
+  insert into public.lesson_assignment_submission_files (
+    submission_id, assignment_id, user_id, storage_bucket, storage_path,
+    original_filename, safe_filename, detected_mime_type, file_size_bytes, checksum
+  )
+  values (
+    v_draft.id,
+    v_assignment.id,
+    v_uid,
+    'evidence',
+    v_storage_path,
+    coalesce(nullif(v_orig_name, ''), split_part(v_storage_path, '/', array_length(string_to_array(v_storage_path, '/'), 1))),
+    coalesce(nullif(v_safe_name, ''), split_part(v_storage_path, '/', array_length(string_to_array(v_storage_path, '/'), 1))),
+    v_obj_mime,
+    v_obj_size,
+    v_checksum
+  )
+  returning * into v_file_row;
+
+  return v_file_row;
+end;
+$$;
+
+revoke all on function public.attach_lesson_assignment_file(jsonb) from public, anon;
+grant execute on function public.attach_lesson_assignment_file(jsonb) to authenticated;
+
+create or replace function public.remove_lesson_assignment_draft_file(
+  p_file_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_file public.lesson_assignment_submission_files;
+  v_sub public.lesson_assignment_submissions;
+begin
+  if v_uid is null or not public.is_active_learner() then
+    raise exception 'Active learner authentication required';
+  end if;
+
+  select * into v_file from public.lesson_assignment_submission_files where id = p_file_id;
+  if not found or v_file.user_id <> v_uid then
+    raise exception 'Draft attachment not found';
+  end if;
+
+  select * into v_sub from public.lesson_assignment_submissions where id = v_file.submission_id;
+  if not found or v_sub.status <> 'draft' then
+    raise exception 'Submitted files cannot be removed';
+  end if;
+
+  perform set_config('app.lesson_assignment_rpc', '1', true);
+  delete from public.lesson_assignment_submission_files where id = p_file_id;
+  return true;
+end;
+$$;
+
+revoke all on function public.remove_lesson_assignment_draft_file(uuid) from public, anon;
+grant execute on function public.remove_lesson_assignment_draft_file(uuid) to authenticated;
+
+create or replace function public.submit_lesson_assignment(
+  p_payload jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_assignment_id uuid := nullif(trim(coalesce(p_payload ->> 'assignmentId', p_payload ->> 'assignment_id', '')), '')::uuid;
+  v_idem text := nullif(trim(coalesce(p_payload ->> 'idempotencyKey', p_payload ->> 'idempotency_key', '')), '');
+  v_assignment public.lesson_assignments;
+  v_lesson public.lessons;
+  v_phase public.phases;
+  v_course public.courses;
+  v_access jsonb;
+  v_existing public.lesson_assignment_submissions;
+  v_latest public.lesson_assignment_submissions;
+  v_draft public.lesson_assignment_submissions;
+  v_has_payload_text boolean := (p_payload ? 'responseText') or (p_payload ? 'response_text');
+  v_has_payload_links boolean := (p_payload ? 'externalLinks') or (p_payload ? 'external_links');
+  v_has_payload_expl boolean := (p_payload ? 'explanation');
+  v_response_text text := '';
+  v_links jsonb := '[]'::jsonb;
+  v_clean_links jsonb := '[]'::jsonb;
+  v_link_elem text;
+  v_explanation text := '';
+  v_file_count integer := 0;
+  v_next_ver integer := 1;
+  v_snapshot jsonb;
+  v_created public.lesson_assignment_submissions;
+  v_files jsonb := '[]'::jsonb;
+  v_has_text boolean := false;
+  v_has_files boolean := false;
+  v_has_links boolean := false;
+  v_f record;
+  v_obj record;
+  v_obj_size bigint;
+  v_obj_mime text;
+  v_ext text;
+  v_bucket_exts text[] := array['pdf','png','jpg','jpeg','webp','txt','md','csv','zip','docx','mp3','wav','m4a','webm','ogg','mp4','mov'];
+begin
+  if v_uid is null or not public.is_active_learner() then
+    raise exception 'Active learner authentication required';
+  end if;
+
+  if v_assignment_id is null then
+    raise exception 'assignmentId is required';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('la_sub:' || v_uid::text || ':' || v_assignment_id::text));
+
+  if v_idem is not null then
+    select * into v_existing
+    from public.lesson_assignment_submissions
+    where user_id = v_uid and idempotency_key = v_idem;
+    if found then
+      if v_existing.assignment_id <> v_assignment_id then
+        raise exception 'Idempotency key already used for a different lesson assignment';
+      end if;
+      select coalesce(jsonb_agg(to_jsonb(f) order by f.uploaded_at asc), '[]'::jsonb)
+      into v_files
+      from public.lesson_assignment_submission_files f
+      where f.submission_id = v_existing.id;
+      return jsonb_build_object('submission', to_jsonb(v_existing), 'files', v_files);
+    end if;
+  end if;
+
+  select * into v_assignment from public.lesson_assignments where id = v_assignment_id;
+  if not found or v_assignment.publication_status <> 'published' then
+    raise exception 'Published lesson assignment not found';
+  end if;
+
+  select * into v_lesson from public.lessons where id = v_assignment.lesson_id;
+  select * into v_phase from public.phases where id = v_lesson.phase_id;
+  select * into v_course from public.courses where id = v_phase.course_id;
+
+  v_access := public.can_access_lesson(v_lesson.id);
+  if coalesce((v_access ->> 'allowed')::boolean, false) is not true then
+    raise exception 'Access to this lesson is locked until prerequisite required lesson assignments are approved';
+  end if;
+
+  select * into v_latest
+  from public.lesson_assignment_submissions
+  where assignment_id = v_assignment.id
+    and user_id = v_uid
+    and status <> 'draft'
+  order by version_number desc
+  limit 1;
+
+  if found then
+    if v_latest.status = 'submitted' then
+      raise exception 'A submitted version is already awaiting administrator review';
+    elsif v_latest.status = 'approved' then
+      raise exception 'This assignment has already been approved';
+    end if;
+    v_next_ver := v_latest.version_number + 1;
+  end if;
+
+  select * into v_draft
+  from public.lesson_assignment_submissions
+  where assignment_id = v_assignment.id
+    and user_id = v_uid
+    and status = 'draft'
+  limit 1;
+
+  v_response_text := case
+    when v_has_payload_text then coalesce(p_payload ->> 'responseText', p_payload ->> 'response_text', '')
+    else coalesce(v_draft.response_text, '')
+  end;
+
+  v_links := case
+    when v_has_payload_links then coalesce(p_payload -> 'externalLinks', p_payload -> 'external_links', '[]'::jsonb)
+    else coalesce(v_draft.external_links, '[]'::jsonb)
+  end;
+
+  v_explanation := trim(case
+    when v_has_payload_expl then coalesce(p_payload ->> 'explanation', '')
+    else coalesce(v_draft.explanation, '')
+  end);
+
+  if jsonb_typeof(v_links) <> 'array' then
+    raise exception 'externalLinks must be a JSON array';
+  end if;
+
+  if length(trim(v_response_text)) > 0 and not v_assignment.allow_text then
+    raise exception 'Written text responses are not enabled for this assignment';
+  end if;
+
+  if length(v_response_text) > v_assignment.max_text_length then
+    raise exception 'Written response exceeds the maximum length of % characters', v_assignment.max_text_length;
+  end if;
+
+  if jsonb_array_length(v_links) > 0 then
+    if not v_assignment.allow_links then
+      raise exception 'External links are not enabled for this assignment';
+    end if;
+    if jsonb_array_length(v_links) > 10 then
+      raise exception 'Maximum of 10 external links allowed';
+    end if;
+    for v_link_elem in select trim(value) from jsonb_array_elements_text(v_links) loop
+      if v_link_elem <> '' then
+        if length(v_link_elem) > 1000 or v_link_elem !~* '^https?://' then
+          raise exception 'Every external link must begin with https:// or http://';
+        end if;
+        v_clean_links := v_clean_links || to_jsonb(v_link_elem);
+      end if;
+    end loop;
+  end if;
+
+  if v_draft.id is not null then
+    select count(*) into v_file_count
+    from public.lesson_assignment_submission_files
+    where submission_id = v_draft.id;
+  end if;
+
+  if v_file_count > 0 then
+    if not v_assignment.allow_files then
+      raise exception 'File attachments are not enabled for this assignment';
+    end if;
+    if v_file_count > v_assignment.max_attachments then
+      raise exception 'Attachment count exceeds the maximum (%) for this assignment', v_assignment.max_attachments;
+    end if;
+    for v_f in
+      select * from public.lesson_assignment_submission_files where submission_id = v_draft.id
+    loop
+      select o.id, o.owner, o.owner_id, o.metadata
+      into v_obj
+      from storage.objects o
+      where o.bucket_id = 'evidence' and o.name = v_f.storage_path;
+      if not found then
+        raise exception 'Attached file "%" not found in private storage', v_f.original_filename;
+      end if;
+      if (v_obj.owner is not null and v_obj.owner <> v_uid)
+         or (nullif(v_obj.owner_id, '') is not null and v_obj.owner_id <> v_uid::text) then
+        raise exception 'Attached file "%" ownership verification failed', v_f.original_filename;
+      end if;
+      v_ext := lower(coalesce(nullif(regexp_replace(v_f.storage_path, '^.*\.', ''), v_f.storage_path), ''));
+      if v_ext = '' or not (v_ext = any(v_bucket_exts)) then
+        raise exception 'Attached file extension ".%" is not allowed', v_ext;
+      end if;
+      if jsonb_typeof(v_assignment.allowed_extensions) = 'array' and jsonb_array_length(v_assignment.allowed_extensions) > 0 then
+        if not exists (
+          select 1 from jsonb_array_elements_text(v_assignment.allowed_extensions) e where lower(trim(e)) = v_ext
+        ) then
+          raise exception 'Attached file extension ".%" is not allowed for this assignment', v_ext;
+        end if;
+      end if;
+      if coalesce(v_obj.metadata ->> 'size', '') ~ '^\d+$' then
+        v_obj_size := (v_obj.metadata ->> 'size')::bigint;
+        if v_obj_size <= 0 or v_obj_size > v_assignment.max_file_size_bytes then
+          raise exception 'Attached file "%" exceeds maximum file size', v_f.original_filename;
+        end if;
+      end if;
+      v_obj_mime := lower(coalesce(nullif(trim(coalesce(v_obj.metadata ->> 'mimetype', '')), ''), v_f.detected_mime_type));
+      if jsonb_typeof(v_assignment.allowed_mime_types) = 'array' and jsonb_array_length(v_assignment.allowed_mime_types) > 0 then
+        if v_obj_mime = '' or not exists (
+          select 1 from jsonb_array_elements_text(v_assignment.allowed_mime_types) m where lower(trim(m)) = v_obj_mime
+        ) then
+          raise exception 'Attached file MIME type "%" is not permitted for this assignment', coalesce(nullif(v_obj_mime, ''), 'unknown');
+        end if;
+      end if;
+    end loop;
+  end if;
+
+  if v_assignment.allow_text and length(trim(v_response_text)) > 0 then
+    if length(trim(v_response_text)) < v_assignment.min_text_length then
+      raise exception 'Written response must be at least % characters', v_assignment.min_text_length;
+    end if;
+    v_has_text := true;
+  end if;
+  v_has_files := v_assignment.allow_files and v_file_count > 0;
+  v_has_links := v_assignment.allow_links and jsonb_array_length(v_clean_links) > 0;
+
+  if not (v_has_text or v_has_files or v_has_links) then
+    raise exception 'Provide at least one enabled deliverable before submitting';
+  end if;
+
+  if v_assignment.require_explanation and length(v_explanation) < 20 then
+    raise exception 'Explanation note must be at least 20 characters for this assignment';
+  end if;
+
+  v_snapshot := jsonb_build_object(
+    'assignmentId', v_assignment.id,
+    'versionNumber', v_assignment.version_number,
+    'title', v_assignment.title,
+    'instructions', v_assignment.instructions,
+    'expectedDeliverables', v_assignment.expected_deliverables,
+    'learnerGuidance', v_assignment.learner_guidance,
+    'required', v_assignment.required,
+    'allowText', v_assignment.allow_text,
+    'allowFiles', v_assignment.allow_files,
+    'allowLinks', v_assignment.allow_links,
+    'requireExplanation', v_assignment.require_explanation,
+    'maxScore', v_assignment.max_score,
+    'rubric', v_assignment.rubric,
+    'dueAt', v_assignment.due_at
+  );
+
+  perform set_config('app.lesson_assignment_rpc', '1', true);
+
+  insert into public.lesson_assignment_submissions (
+    assignment_id, user_id, course_id, lesson_id, version_number, status,
+    response_text, external_links, explanation, assignment_snapshot,
+    rubric_scores, score_total, score_max, feedback, submitted_at, idempotency_key
+  )
+  values (
+    v_assignment.id, v_uid, v_course.id, v_lesson.id, v_next_ver, 'submitted',
+    v_response_text, v_clean_links, v_explanation, v_snapshot,
+    '{}'::jsonb, null, v_assignment.max_score, '', now(), v_idem
+  )
+  on conflict (user_id, idempotency_key) where idempotency_key is not null do nothing
+  returning * into v_created;
+
+  if v_created.id is null and v_idem is not null then
+    select * into v_created
+    from public.lesson_assignment_submissions
+    where user_id = v_uid and idempotency_key = v_idem;
+  elsif v_draft.id is not null and v_created.id is not null then
+    update public.lesson_assignment_submission_files
+    set submission_id = v_created.id
+    where submission_id = v_draft.id;
+
+    delete from public.lesson_assignment_submissions
+    where id = v_draft.id and status = 'draft';
+  end if;
+
+  select coalesce(jsonb_agg(to_jsonb(f) order by f.uploaded_at asc), '[]'::jsonb)
+  into v_files
+  from public.lesson_assignment_submission_files f
+  where f.submission_id = v_created.id;
+
+  return jsonb_build_object(
+    'submission', to_jsonb(v_created),
+    'files', v_files
+  );
+end;
+$$;
+
+revoke all on function public.submit_lesson_assignment(jsonb) from public, anon;
+grant execute on function public.submit_lesson_assignment(jsonb) to authenticated;
+
+create or replace function public.admin_list_lesson_assignment_submissions(
+  p_filters jsonb default '{}'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_course_id uuid := nullif(trim(coalesce(p_filters ->> 'courseId', '')), '')::uuid;
+  v_phase_id uuid := nullif(trim(coalesce(p_filters ->> 'phaseId', '')), '')::uuid;
+  v_lesson_id uuid := nullif(trim(coalesce(p_filters ->> 'lessonId', '')), '')::uuid;
+  v_assignment_id uuid := nullif(trim(coalesce(p_filters ->> 'assignmentId', '')), '')::uuid;
+  v_status text := nullif(trim(coalesce(p_filters ->> 'status', '')), '');
+  v_search text := lower(trim(coalesce(p_filters ->> 'search', '')));
+  v_date_from timestamptz := nullif(trim(coalesce(p_filters ->> 'dateFrom', '')), '')::timestamptz;
+  v_date_to timestamptz := nullif(trim(coalesce(p_filters ->> 'dateTo', '')), '')::timestamptz;
+  v_page integer := greatest(1, coalesce(nullif(trim(coalesce(p_filters ->> 'page', '')), '')::integer, 1));
+  v_page_size integer := least(100, greatest(1, coalesce(nullif(trim(coalesce(p_filters ->> 'pageSize', '')), '')::integer, 20)));
+  v_offset integer := (v_page - 1) * v_page_size;
+  v_total integer := 0;
+  v_items jsonb := '[]'::jsonb;
+begin
+  if not public.is_admin() then
+    raise exception 'Administrator access required';
+  end if;
+
+  with filtered as (
+    select
+      s.*,
+      a.title as current_assignment_title,
+      a.required as assignment_required,
+      l.title as lesson_title,
+      l.position as lesson_position,
+      ph.id as phase_id,
+      ph.title as phase_title,
+      ph.position as phase_position,
+      c.title as course_title,
+      c.slug as course_slug,
+      pr.full_name as learner_name,
+      pr.email as learner_email,
+      rv.full_name as reviewer_name
+    from public.lesson_assignment_submissions s
+    join public.lesson_assignments a on a.id = s.assignment_id
+    join public.lessons l on l.id = s.lesson_id
+    join public.phases ph on ph.id = l.phase_id
+    join public.courses c on c.id = ph.course_id
+    join public.profiles pr on pr.id = s.user_id
+    left join public.profiles rv on rv.id = s.reviewed_by
+    where s.status <> 'draft'
+      and (v_course_id is null or c.id = v_course_id)
+      and (v_phase_id is null or ph.id = v_phase_id)
+      and (v_lesson_id is null or l.id = v_lesson_id)
+      and (v_assignment_id is null or a.id = v_assignment_id)
+      and (v_status is null or s.status = v_status)
+      and (
+        v_search = ''
+        or lower(coalesce(pr.full_name, '')) like '%' || v_search || '%'
+        or lower(coalesce(pr.email, '')) like '%' || v_search || '%'
+        or lower(coalesce(a.title, '')) like '%' || v_search || '%'
+        or lower(coalesce(l.title, '')) like '%' || v_search || '%'
+      )
+      and (v_date_from is null or s.submitted_at >= v_date_from)
+      and (v_date_to is null or s.submitted_at <= v_date_to)
+  ),
+  counted as (
+    select count(*)::integer as total_cnt from filtered
+  ),
+  paged as (
+    select *
+    from filtered
+    order by
+      case when status = 'submitted' then 0 when status = 'needs_revision' then 1 else 2 end asc,
+      submitted_at desc nulls last,
+      created_at desc
+    limit v_page_size offset v_offset
+  )
+  select
+    coalesce((select total_cnt from counted), 0),
+    coalesce(
+      (
+        select jsonb_agg(
+          jsonb_build_object(
+            'id', p.id,
+            'assignmentId', p.assignment_id,
+            'assignmentTitle', coalesce(nullif(p.assignment_snapshot ->> 'title', ''), p.current_assignment_title),
+            'assignmentRequired', coalesce((p.assignment_snapshot ->> 'required')::boolean, p.assignment_required),
+            'userId', p.user_id,
+            'learnerName', coalesce(nullif(p.learner_name, ''), p.learner_email, 'Learner'),
+            'learnerEmail', coalesce(p.learner_email, ''),
+            'courseId', p.course_id,
+            'courseTitle', p.course_title,
+            'courseSlug', p.course_slug,
+            'phaseId', p.phase_id,
+            'phaseTitle', p.phase_title,
+            'phasePosition', p.phase_position,
+            'lessonId', p.lesson_id,
+            'lessonTitle', p.lesson_title,
+            'lessonPosition', p.lesson_position,
+            'versionNumber', p.version_number,
+            'status', p.status,
+            'responseText', p.response_text,
+            'externalLinks', p.external_links,
+            'explanation', p.explanation,
+            'assignmentSnapshot', p.assignment_snapshot,
+            'rubricScores', p.rubric_scores,
+            'scoreTotal', p.score_total,
+            'scoreMax', p.score_max,
+            'feedback', p.feedback,
+            'reviewedBy', p.reviewed_by,
+            'reviewerName', p.reviewer_name,
+            'reviewedAt', p.reviewed_at,
+            'decisionAt', p.decision_at,
+            'submittedAt', p.submitted_at,
+            'createdAt', p.created_at,
+            'files', coalesce(
+              (
+                select jsonb_agg(
+                  jsonb_build_object(
+                    'id', f.id,
+                    'submissionId', f.submission_id,
+                    'storageBucket', f.storage_bucket,
+                    'storagePath', f.storage_path,
+                    'originalFilename', f.original_filename,
+                    'safeFilename', f.safe_filename,
+                    'detectedMimeType', f.detected_mime_type,
+                    'fileSizeBytes', f.file_size_bytes,
+                    'checksum', f.checksum,
+                    'uploadedAt', f.uploaded_at
+                  ) order by f.uploaded_at asc
+                )
+                from public.lesson_assignment_submission_files f
+                where f.submission_id = p.id
+              ),
+              '[]'::jsonb
+            )
+          )
+        )
+        from paged p
+      ),
+      '[]'::jsonb
+    )
+  into v_total, v_items;
+
+  return jsonb_build_object(
+    'items', v_items,
+    'totalCount', v_total,
+    'page', v_page,
+    'pageSize', v_page_size
+  );
+end;
+$$;
+
+revoke all on function public.admin_list_lesson_assignment_submissions(jsonb) from public, anon;
+grant execute on function public.admin_list_lesson_assignment_submissions(jsonb) to authenticated;
+
+create or replace function public.admin_get_lesson_assignment_submission_detail(
+  p_submission_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_sub record;
+  v_history jsonb := '[]'::jsonb;
+  v_files jsonb := '[]'::jsonb;
+begin
+  if not public.is_admin() then
+    raise exception 'Administrator access required';
+  end if;
+
+  select
+    s.*,
+    a.title as current_assignment_title,
+    l.title as lesson_title,
+    ph.id as phase_id,
+    ph.title as phase_title,
+    c.title as course_title,
+    c.slug as course_slug,
+    pr.full_name as learner_name,
+    pr.email as learner_email,
+    rv.full_name as reviewer_name
+  into v_sub
+  from public.lesson_assignment_submissions s
+  join public.lesson_assignments a on a.id = s.assignment_id
+  join public.lessons l on l.id = s.lesson_id
+  join public.phases ph on ph.id = l.phase_id
+  join public.courses c on c.id = ph.course_id
+  join public.profiles pr on pr.id = s.user_id
+  left join public.profiles rv on rv.id = s.reviewed_by
+  where s.id = p_submission_id
+    and s.status <> 'draft';
+
+  if not found then
+    raise exception 'Lesson assignment submission not found';
+  end if;
+
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'id', f.id,
+      'submissionId', f.submission_id,
+      'storageBucket', f.storage_bucket,
+      'storagePath', f.storage_path,
+      'originalFilename', f.original_filename,
+      'safeFilename', f.safe_filename,
+      'detectedMimeType', f.detected_mime_type,
+      'fileSizeBytes', f.file_size_bytes,
+      'checksum', f.checksum,
+      'uploadedAt', f.uploaded_at
+    ) order by f.uploaded_at asc
+  ), '[]'::jsonb)
+  into v_files
+  from public.lesson_assignment_submission_files f
+  where f.submission_id = v_sub.id;
+
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'id', h.id,
+      'versionNumber', h.version_number,
+      'status', h.status,
+      'responseText', h.response_text,
+      'externalLinks', h.external_links,
+      'explanation', h.explanation,
+      'assignmentSnapshot', h.assignment_snapshot,
+      'rubricScores', h.rubric_scores,
+      'scoreTotal', h.score_total,
+      'scoreMax', h.score_max,
+      'feedback', h.feedback,
+      'reviewedBy', h.reviewed_by,
+      'reviewerName', rvp.full_name,
+      'reviewedAt', h.reviewed_at,
+      'decisionAt', h.decision_at,
+      'submittedAt', h.submitted_at,
+      'files', coalesce(
+        (
+          select jsonb_agg(
+            jsonb_build_object(
+              'id', hf.id,
+              'storagePath', hf.storage_path,
+              'originalFilename', hf.original_filename,
+              'detectedMimeType', hf.detected_mime_type,
+              'fileSizeBytes', hf.file_size_bytes,
+              'uploadedAt', hf.uploaded_at
+            ) order by hf.uploaded_at asc
+          )
+          from public.lesson_assignment_submission_files hf
+          where hf.submission_id = h.id
+        ),
+        '[]'::jsonb
+      )
+    ) order by h.version_number desc
+  ), '[]'::jsonb)
+  into v_history
+  from public.lesson_assignment_submissions h
+  left join public.profiles rvp on rvp.id = h.reviewed_by
+  where h.assignment_id = v_sub.assignment_id
+    and h.user_id = v_sub.user_id
+    and h.status <> 'draft';
+
+  return jsonb_build_object(
+    'submission', jsonb_build_object(
+      'id', v_sub.id,
+      'assignmentId', v_sub.assignment_id,
+      'assignmentTitle', coalesce(nullif(v_sub.assignment_snapshot ->> 'title', ''), v_sub.current_assignment_title),
+      'userId', v_sub.user_id,
+      'learnerName', coalesce(nullif(v_sub.learner_name, ''), v_sub.learner_email, 'Learner'),
+      'learnerEmail', coalesce(v_sub.learner_email, ''),
+      'courseId', v_sub.course_id,
+      'courseTitle', v_sub.course_title,
+      'courseSlug', v_sub.course_slug,
+      'phaseId', v_sub.phase_id,
+      'phaseTitle', v_sub.phase_title,
+      'lessonId', v_sub.lesson_id,
+      'lessonTitle', v_sub.lesson_title,
+      'versionNumber', v_sub.version_number,
+      'status', v_sub.status,
+      'responseText', v_sub.response_text,
+      'externalLinks', v_sub.external_links,
+      'explanation', v_sub.explanation,
+      'assignmentSnapshot', v_sub.assignment_snapshot,
+      'rubricScores', v_sub.rubric_scores,
+      'scoreTotal', v_sub.score_total,
+      'scoreMax', v_sub.score_max,
+      'feedback', v_sub.feedback,
+      'reviewedBy', v_sub.reviewed_by,
+      'reviewerName', v_sub.reviewer_name,
+      'reviewedAt', v_sub.reviewed_at,
+      'decisionAt', v_sub.decision_at,
+      'submittedAt', v_sub.submitted_at,
+      'files', v_files
+    ),
+    'versions', v_history
+  );
+end;
+$$;
+
+revoke all on function public.admin_get_lesson_assignment_submission_detail(uuid) from public, anon;
+grant execute on function public.admin_get_lesson_assignment_submission_detail(uuid) to authenticated;
+
+create or replace function public.admin_review_lesson_assignment(
+  p_submission_id uuid,
+  p_status text,
+  p_rubric_scores jsonb,
+  p_feedback text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_sub public.lesson_assignment_submissions;
+  v_assignment public.lesson_assignments;
+  v_lesson public.lessons;
+  v_rubric jsonb := '[]'::jsonb;
+  v_crit jsonb;
+  v_crit_id text;
+  v_crit_max integer;
+  v_crit_raw text;
+  v_crit_score integer;
+  v_calc_total integer := 0;
+  v_calc_max integer := 0;
+  v_clean_scores jsonb := '{}'::jsonb;
+  v_clean_feedback text := trim(coalesce(p_feedback, ''));
+  v_now timestamptz := now();
+  v_all_req_approved boolean := false;
+  v_files jsonb := '[]'::jsonb;
+begin
+  if not public.is_admin() then
+    raise exception 'Administrator access required';
+  end if;
+
+  if p_status not in ('approved', 'needs_revision') then
+    raise exception 'Decision status must be approved or needs_revision';
+  end if;
+
+  if p_status = 'needs_revision' and length(v_clean_feedback) < 10 then
+    raise exception 'Actionable revision feedback (at least 10 characters) is required when requesting revision';
+  elsif length(v_clean_feedback) = 0 then
+    raise exception 'Reviewer feedback is required';
+  end if;
+
+  if p_rubric_scores is not null and jsonb_typeof(p_rubric_scores) <> 'object' then
+    raise exception 'Rubric scores payload must be a JSON object';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('la_review:' || p_submission_id::text));
+
+  select * into v_sub from public.lesson_assignment_submissions where id = p_submission_id;
+  if not found or v_sub.status = 'draft' then
+    raise exception 'Submitted lesson assignment not found';
+  end if;
+
+  if v_sub.user_id = auth.uid() then
+    raise exception 'Reviewers cannot review or approve their own submissions';
+  end if;
+
+  if v_sub.status in ('approved', 'needs_revision') then
+    raise exception 'Submission v% has already been reviewed (%). Learner must submit a new version for re-review.', v_sub.version_number, v_sub.status;
+  end if;
+
+  select * into v_assignment from public.lesson_assignments where id = v_sub.assignment_id;
+  select * into v_lesson from public.lessons where id = v_sub.lesson_id;
+
+  v_rubric := coalesce(
+    nullif(v_sub.assignment_snapshot -> 'rubric', 'null'::jsonb),
+    v_assignment.rubric,
+    '[]'::jsonb
+  );
+
+  if jsonb_typeof(v_rubric) = 'array' and jsonb_array_length(v_rubric) > 0 then
+    if p_rubric_scores is null then
+      raise exception 'Criterion rubric scores are required for this assignment';
+    end if;
+    for v_crit in select value from jsonb_array_elements(v_rubric) loop
+      v_crit_id := v_crit ->> 'id';
+      v_crit_max := greatest(1, coalesce((v_crit ->> 'maxPoints')::integer, 5));
+      if not (p_rubric_scores ? v_crit_id) then
+        raise exception 'Rubric score missing for criterion %', v_crit_id;
+      end if;
+      v_crit_raw := trim(coalesce(p_rubric_scores ->> v_crit_id, ''));
+      if v_crit_raw !~ '^-?\d+$' then
+        raise exception 'Rubric score for % must be an integer', v_crit_id;
+      end if;
+      v_crit_score := v_crit_raw::integer;
+      if v_crit_score < 0 or v_crit_score > v_crit_max then
+        raise exception 'Rubric score for % must be between 0 and %', v_crit_id, v_crit_max;
+      end if;
+      v_calc_total := v_calc_total + v_crit_score;
+      v_calc_max := v_calc_max + v_crit_max;
+      v_clean_scores := v_clean_scores || jsonb_build_object(v_crit_id, v_crit_score);
+    end loop;
+  else
+    v_calc_max := greatest(1, coalesce((v_sub.assignment_snapshot ->> 'maxScore')::integer, v_assignment.max_score, 20));
+    if p_rubric_scores is not null and (p_rubric_scores ? '_total') then
+      v_crit_raw := trim(coalesce(p_rubric_scores ->> '_total', ''));
+      if v_crit_raw !~ '^\d+$' then
+        raise exception 'Score must be a non-negative integer';
+      end if;
+      v_calc_total := v_crit_raw::integer;
+      if v_calc_total > v_calc_max then
+        raise exception 'Score (%) cannot exceed assignment maximum (%)', v_calc_total, v_calc_max;
+      end if;
+      v_clean_scores := jsonb_build_object('_total', v_calc_total);
+    elsif p_status = 'approved' then
+      v_calc_total := v_calc_max;
+      v_clean_scores := jsonb_build_object('_total', v_calc_total);
+    else
+      v_calc_total := 0;
+      v_clean_scores := '{}'::jsonb;
+    end if;
+  end if;
+
+  perform set_config('app.lesson_assignment_rpc', '1', true);
+
+  update public.lesson_assignment_submissions
+  set status = p_status,
+      rubric_scores = v_clean_scores,
+      score_total = v_calc_total,
+      score_max = v_calc_max,
+      feedback = v_clean_feedback,
+      reviewed_by = auth.uid(),
+      reviewed_at = v_now,
+      decision_at = v_now,
+      updated_at = v_now
+  where id = p_submission_id
+  returning * into v_sub;
+
+  if p_status = 'approved' then
+    select not exists (
+      select 1
+      from public.lesson_assignments a
+      where a.lesson_id = v_sub.lesson_id
+        and a.publication_status = 'published'
+        and a.required = true
+        and not exists (
+          select 1
+          from public.lesson_assignment_submissions s2
+          where s2.assignment_id = a.id
+            and s2.user_id = v_sub.user_id
+            and s2.status = 'approved'
+        )
+    ) into v_all_req_approved;
+
+    if v_all_req_approved then
+      insert into public.lesson_progress (
+        user_id, lesson_id, course_id, completed, minutes_spent, completed_at, updated_at
+      )
+      values (
+        v_sub.user_id,
+        v_sub.lesson_id,
+        v_sub.course_id,
+        true,
+        greatest(1, coalesce(v_lesson.est_minutes, 25)),
+        v_now,
+        v_now
+      )
+      on conflict (user_id, lesson_id) do update set
+        completed = true,
+        minutes_spent = coalesce(public.lesson_progress.minutes_spent, greatest(1, coalesce(v_lesson.est_minutes, 25))),
+        completed_at = coalesce(public.lesson_progress.completed_at, v_now),
+        updated_at = v_now;
+    end if;
+  end if;
+
+  perform public.evaluate_course_and_skill_progression(v_sub.user_id, v_sub.course_id);
+
+  perform public.record_admin_audit_log(
+    'lesson_assignment_reviewed',
+    'lesson_assignment_submissions',
+    v_sub.id::text,
+    jsonb_build_object('status', 'submitted', 'versionNumber', v_sub.version_number),
+    jsonb_build_object('status', v_sub.status, 'scoreTotal', v_sub.score_total, 'scoreMax', v_sub.score_max, 'reviewedBy', auth.uid())
+  );
+
+  select coalesce(jsonb_agg(to_jsonb(f) order by f.uploaded_at asc), '[]'::jsonb)
+  into v_files
+  from public.lesson_assignment_submission_files f
+  where f.submission_id = v_sub.id;
+
+  return jsonb_build_object(
+    'submission', to_jsonb(v_sub),
+    'files', v_files
+  );
+end;
+$$;
+
+revoke all on function public.admin_review_lesson_assignment(uuid, text, jsonb, text) from public, anon;
+grant execute on function public.admin_review_lesson_assignment(uuid, text, jsonb, text) to authenticated;
+
 

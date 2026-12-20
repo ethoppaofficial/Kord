@@ -141,14 +141,22 @@ export function getMigrationFiles() {
     .sort();
 }
 
-/** @param {PGliteInstance} db */
-export async function applyAllMigrations(db) {
-  const files = getMigrationFiles();
+/**
+ * @param {PGliteInstance} db
+ * @param {string} [maxMigrationFile]
+ */
+export async function applyMigrationsUpTo(db, maxMigrationFile) {
+  const files = getMigrationFiles().filter((file) => !maxMigrationFile || file <= maxMigrationFile);
   for (const file of files) {
     const rawSql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
     await db.exec(sanitizeForPglite(rawSql));
   }
   return files;
+}
+
+/** @param {PGliteInstance} db */
+export async function applyAllMigrations(db) {
+  return applyMigrationsUpTo(db);
 }
 
 /** @param {PGliteInstance} db */

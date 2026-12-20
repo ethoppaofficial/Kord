@@ -51,7 +51,9 @@ export async function renderChallengePage({ params, session, navigate, rerender 
     };
   }
 
-  if (!courseCtx && challenge.course?.slug) {
+  const isArchivedChallenge = challenge.publicationStatus === 'archived';
+
+  if (!isArchivedChallenge && !courseCtx && challenge.course?.slug) {
     courseCtx = await resolveCourseHierarchy({
       courseSlug: challenge.course.slug,
       userId,
@@ -74,9 +76,10 @@ export async function renderChallengePage({ params, session, navigate, rerender 
   const activeCourse = courseCtx?.status === 'ok' ? courseCtx.course : challenge.course;
   const backToPhasePath =
     activeCourse?.slug && challenge.phaseId ? `/courses/${activeCourse.slug}/phases/${challenge.phaseId}` : null;
-  const backPath =
-    backToPhasePath ||
-    (activeCourse?.slug ? `/courses/${activeCourse.slug}` : challenge.skill?.slug ? `/skills/${challenge.skill.slug}` : '/skills');
+  const backPath = isArchivedChallenge
+    ? '/skills'
+    : backToPhasePath ||
+      (activeCourse?.slug ? `/courses/${activeCourse.slug}` : challenge.skill?.slug ? `/skills/${challenge.skill.slug}` : '/skills');
 
   const breadcrumbItems = activeCourse
     ? [
@@ -172,9 +175,23 @@ export async function renderChallengePage({ params, session, navigate, rerender 
             </div>
           </section>
 
-          <section class="card">
-            <h2 class="section-heading">${submissions.length > 0 ? 'Resubmit or add new evidence' : 'Submit your evidence'}</h2>
-            <form id="challenge-form" class="form-stack" novalidate>
+          ${
+            isArchivedChallenge
+              ? `
+                <section class="card" style="background:var(--color-bg); border:1px solid var(--color-border);">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                    <h2 class="section-heading" style="margin:0;">Archived Legacy Challenge (Read-Only)</h2>
+                    ${renderStatusBadge('archived')}
+                  </div>
+                  <p style="font-size:13.5px; color:var(--color-text-secondary); margin:0;">
+                    This practical challenge belongs to archived legacy curriculum. Your historical submissions and rubric evaluations remain preserved on the right, and new submissions are closed.
+                  </p>
+                </section>
+              `
+              : `
+                <section class="card">
+                  <h2 class="section-heading">${submissions.length > 0 ? 'Resubmit or add new evidence' : 'Submit your evidence'}</h2>
+                  <form id="challenge-form" class="form-stack" novalidate>
               <div class="field">
                 <label class="field-label" for="evidence-url">Live Project / Portfolio / Video URL (optional)</label>
                 <input class="input" id="evidence-url" name="evidenceUrl" type="url" placeholder="https://docs.google.com/… or deployed URL" />
@@ -231,6 +248,8 @@ export async function renderChallengePage({ params, session, navigate, rerender 
               </button>
             </form>
           </section>
+              `
+          }
         </div>
 
         <aside class="card">

@@ -127,9 +127,14 @@ export const MIME_EXTENSION_MAP = {
   'video/quicktime': ['mov'],
 };
 
-const BLOCKED_EXTENSIONS = new Set([
+export const BLOCKED_EXTENSIONS = new Set([
   'exe', 'bat', 'cmd', 'sh', 'js', 'mjs', 'cjs', 'html', 'htm', 'svg', 'php', 'py', 'rb', 'dll', 'msi', 'app',
 ]);
+
+export const EVIDENCE_ALLOWED_MIME_TYPES = [...DEFAULT_ALLOWED_MIME_TYPES];
+export const EVIDENCE_ALLOWED_EXTENSIONS = Array.from(
+  new Set(DEFAULT_ALLOWED_MIME_TYPES.flatMap((mime) => MIME_EXTENSION_MAP[mime] || []))
+);
 
 /** @param {unknown} fileName */
 export function getFileExtension(fileName) {
@@ -436,5 +441,241 @@ export function validateSubmissionForm({ evidenceUrl, repoUrl, file, submissionT
     errors.explanation = 'Explain what you produced and how it meets the brief (at least 20 characters).';
   }
   return errors;
+}
+
+export const LESSON_ASSIGNMENT_MAX_FILE_SIZE_CAP_BYTES = 52428800;
+export const LESSON_ASSIGNMENT_MAX_ATTACHMENTS_CAP = 10;
+
+const BUCKET_ALLOWED_MIME_SET = new Set(DEFAULT_ALLOWED_MIME_TYPES);
+const BUCKET_ALLOWED_EXT_SET = new Set(
+  DEFAULT_ALLOWED_MIME_TYPES.flatMap((m) => MIME_EXTENSION_MAP[m] || [])
+);
+
+/**
+ * Validates admin configuration for a lesson assignment before saving/publishing.
+ * @param {Partial<import('../types/kord.d.ts').LessonAssignment>} config
+ * @returns {{ valid: boolean; errors: Record<string, string> }}
+ */
+export function validateLessonAssignmentConfig(config = {}) {
+  /** @type {Record<string, string>} */
+  const errors = {};
+  const title = String(config.title || '').trim();
+  const instructions = String(config.instructions || '').trim();
+  const pub = String(config.publicationStatus || 'draft');
+  const allowText = Boolean(config.allowText);
+  const allowFiles = Boolean(config.allowFiles);
+  const allowLinks = Boolean(config.allowLinks);
+  const maxBytes = Number(config.maxFileSizeBytes ?? 26214400);
+  const maxAttach = Number(config.maxAttachments ?? 5);
+  const minText = Number(config.minTextLength ?? 20);
+  const maxText = Number(config.maxTextLength ?? 20000);
+  const maxScore = Number(config.maxScore ?? 20);
+
+  if (title.length < 3) {
+    errors.title = 'Assignment title must be at least 3 characters.';
+  }
+  if (!['draft', 'published', 'archived'].includes(pub)) {
+    errors.publicationStatus = 'Invalid publication status.';
+  }
+  if (pub === 'published' && instructions.length < 10) {
+    errors.instructions = 'Published assignments require clear instructions (at least 10 characters).';
+  }
+  if (!allowText && !allowFiles && !allowLinks) {
+    errors.methods = 'Enable at least one submission method (written text, file uploads, or external links).';
+  }
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0 || maxBytes > LESSON_ASSIGNMENT_MAX_FILE_SIZE_CAP_BYTES) {
+    errors.maxFileSizeBytes = 'Max file size must be between 1 byte and 50 MiB (52,428,800 bytes).';
+  }
+  if (!Number.isInteger(maxAttach) || maxAttach < 1 || maxAttach > LESSON_ASSIGNMENT_MAX_ATTACHMENTS_CAP) {
+    errors.maxAttachments = 'Max attachments must be between 1 and 10.';
+  }
+  if (!Number.isInteger(minText) || minText < 0) {
+    errors.minTextLength = 'Minimum text length must be 0 or greater.';
+  }
+  if (!Number.isInteger(maxText) || maxText < Math.max(0, minText) || maxText > 50000) {
+    errors.maxTextLength = 'Maximum text length must be >= minimum text length and <= 50,000.';
+  }
+
+  const allowedExts = Array.isArray(config.allowedExtensions) ? config.allowedExtensions : [];
+  for (const rawExt of allowedExts) {
+    const ext = String(rawExt || '').trim().toLowerCase().replace(/^\./, '');
+    if (ext && (BLOCKED_EXTENSIONS.has(ext) || !BUCKET_ALLOWED_EXT_SET.has(ext))) {
+      errors.allowedExtensions = `Extension ".${ext}" is not permitted by private evidence storage policy.`;
+      break;
+    }
+  }
+
+  const allowedMimes = Array.isArray(config.allowedMimeTypes) ? config.allowedMimeTypes : [];
+  for (const rawMime of allowedMimes) {
+    const mime = String(rawMime || '').trim().toLowerCase();
+    if (mime && !BUCKET_ALLOWED_MIME_SET.has(mime)) {
+      errors.allowedMimeTypes = `MIME type "${mime}" is not permitted by private evidence storage policy.`;
+      break;
+    }
+  }
+
+  const rubric = Array.isArray(config.rubric) ? config.rubric : [];
+  if (rubric.length > 0) {
+    for (const item of rubric) {
+      if (!String(item?.id || '').trim() || !String(item?.label || '').trim()) {
+        errors.rubric = 'Every rubric criterion needs an id and label.';
+        break;
+      }
+      const pts = Number(item?.maxPoints || 0);
+      if (!Number.isInteger(pts) || pts <= 0) {
+        errors.rubric = `Rubric criterion "${item.label}" must have positive integer maxPoints.`;
+        break;
+      }
+    }
+  } else if (!Number.isInteger(maxScore) || maxScore <= 0) {
+    errors.maxScore = 'Maximum score must be a positive integer.';
+  }
+
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
+/**
+ * Validates a single uploaded file against a lesson assignment's configured allowlists & limits.
+ * @param {{ name?: string; size?: number; type?: string } | null | undefined} file
+ * @param {Partial<import('../types/kord.d.ts').LessonAssignment>} [assignment]
+ * @returns {string | null}
+ */
+export function validateLessonAssignmentFile(file, assignment = {}) {
+  if (!file) return null;
+  if (assignment.allowFiles === false) {
+    return 'File attachments are not enabled for this assignment.';
+  }
+  const maxBytes = Math.min(
+    LESSON_ASSIGNMENT_MAX_FILE_SIZE_CAP_BYTES,
+    Math.max(1, Number(assignment.maxFileSizeBytes || 26214400))
+  );
+  const maxMbLabel = Number((maxBytes / (1024 * 1024)).toFixed(1));
+  const size = Number(file.size || 0);
+  if (size <= 0) {
+    return 'Uploaded file appears empty.';
+  }
+  if (size > maxBytes) {
+    return `File exceeds the ${maxMbLabel} MB maximum upload size for this assignment.`;
+  }
+
+  const ext = getFileExtension(file.name);
+  if (!ext || BLOCKED_EXTENSIONS.has(ext) || !BUCKET_ALLOWED_EXT_SET.has(ext)) {
+    return `File extension ".${ext || 'unknown'}" is not allowed for security reasons.`;
+  }
+
+  const configuredExts =
+    Array.isArray(assignment.allowedExtensions) && assignment.allowedExtensions.length > 0
+      ? assignment.allowedExtensions.map((e) => String(e || '').trim().toLowerCase().replace(/^\./, '')).filter(Boolean)
+      : null;
+  if (configuredExts && !configuredExts.includes(ext)) {
+    return `File extension ".${ext}" is not permitted for this assignment. Accepted: ${configuredExts.map((e) => `.${e}`).join(', ')}.`;
+  }
+
+  const configuredMimes =
+    Array.isArray(assignment.allowedMimeTypes) && assignment.allowedMimeTypes.length > 0
+      ? assignment.allowedMimeTypes.map((m) => String(m || '').trim().toLowerCase()).filter(Boolean)
+      : DEFAULT_ALLOWED_MIME_TYPES;
+
+  const declaredMime = String(file.type || '').trim().toLowerCase();
+  if (!declaredMime || !configuredMimes.includes(declaredMime)) {
+    return `File MIME type (${declaredMime || 'missing'}) is not permitted for this assignment.`;
+  }
+
+  const mimeExts = MIME_EXTENSION_MAP[declaredMime] || [];
+  if (mimeExts.length > 0 && !mimeExts.includes(ext)) {
+    return `File extension ".${ext}" does not match declared MIME type "${declaredMime}".`;
+  }
+
+  return null;
+}
+
+/**
+ * Validates file metadata AND binary/text magic-byte signature for a lesson assignment upload.
+ * @param {File | { name?: string; size?: number; type?: string; slice?: (start: number, end: number) => Blob | { arrayBuffer: () => Promise<ArrayBufferLike> }; arrayBuffer?: () => Promise<ArrayBufferLike> } | null | undefined} file
+ * @param {Partial<import('../types/kord.d.ts').LessonAssignment>} [assignment]
+ * @returns {Promise<string | null>}
+ */
+export async function validateLessonAssignmentFileContent(file, assignment = {}) {
+  const syncErr = validateLessonAssignmentFile(file, assignment);
+  if (syncErr) return syncErr;
+  return inspectEvidenceFileSignature(file);
+}
+
+/**
+ * Validates learner submission payload for a lesson assignment before calling submit RPC.
+ * @param {{
+ *   assignment: Partial<import('../types/kord.d.ts').LessonAssignment>;
+ *   responseText?: string;
+ *   externalLinks?: string[];
+ *   files?: Array<unknown>;
+ *   explanation?: string;
+ * }} input
+ * @returns {{ valid: boolean; errors: Record<string, string> }}
+ */
+export function validateLessonAssignmentSubmission({
+  assignment = {},
+  responseText = '',
+  externalLinks = [],
+  files = [],
+  explanation = '',
+}) {
+  /** @type {Record<string, string>} */
+  const errors = {};
+  const allowText = Boolean(assignment.allowText);
+  const allowFiles = Boolean(assignment.allowFiles);
+  const allowLinks = Boolean(assignment.allowLinks);
+  const minLen = Math.max(0, Number(assignment.minTextLength ?? 20));
+  const maxLen = Math.max(minLen, Number(assignment.maxTextLength ?? 20000));
+  const maxAttach = Math.min(10, Math.max(1, Number(assignment.maxAttachments ?? 5)));
+
+  const cleanText = String(responseText || '').trim();
+  const cleanLinks = (Array.isArray(externalLinks) ? externalLinks : [])
+    .map((l) => String(l || '').trim())
+    .filter(Boolean);
+  const attachedFiles = Array.isArray(files) ? files : [];
+  const cleanExplanation = String(explanation || '').trim();
+
+  if (cleanText.length > 0 && !allowText) {
+    errors.responseText = 'Written text responses are not enabled for this assignment.';
+  } else if (allowText && cleanText.length > 0) {
+    if (cleanText.length < minLen) {
+      errors.responseText = `Written response must be at least ${minLen} characters.`;
+    } else if (String(responseText || '').length > maxLen) {
+      errors.responseText = `Written response cannot exceed ${maxLen} characters.`;
+    }
+  }
+
+  if (cleanLinks.length > 0 && !allowLinks) {
+    errors.externalLinks = 'External links are not enabled for this assignment.';
+  } else if (cleanLinks.length > 10) {
+    errors.externalLinks = 'A maximum of 10 external links is allowed.';
+  } else {
+    for (const url of cleanLinks) {
+      if (!isValidUrl(url)) {
+        errors.externalLinks = `Invalid external link "${url}". Enter a full URL starting with https:// or http://.`;
+        break;
+      }
+    }
+  }
+
+  if (attachedFiles.length > 0 && !allowFiles) {
+    errors.files = 'File attachments are not enabled for this assignment.';
+  } else if (attachedFiles.length > maxAttach) {
+    errors.files = `You can attach at most ${maxAttach} file(s) to this assignment.`;
+  }
+
+  const hasText = allowText && cleanText.length >= minLen && cleanText.length > 0;
+  const hasFiles = allowFiles && attachedFiles.length > 0;
+  const hasLinks = allowLinks && cleanLinks.length > 0;
+
+  if (!hasText && !hasFiles && !hasLinks) {
+    errors.deliverable = 'Provide at least one enabled deliverable (written response, uploaded file, or external link) before submitting.';
+  }
+
+  if (assignment.requireExplanation && cleanExplanation.length < 20) {
+    errors.explanation = 'Provide an explanation note (at least 20 characters) describing your submission.';
+  }
+
+  return { valid: Object.keys(errors).length === 0, errors };
 }
 

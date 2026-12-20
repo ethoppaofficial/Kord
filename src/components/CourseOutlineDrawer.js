@@ -45,6 +45,7 @@ export function renderCourseBreadcrumbs({ items = [], showOutlineToggle = true }
  *   activePhaseId?: string | null;
  *   activeLessonId?: string | null;
  *   courseProgress?: import('../types/kord.d.ts').CourseProgressSummary | null;
+ *   lessonLockById?: Record<string, { locked: boolean; blockingLessonId?: string | null; blockingLessonTitle?: string | null; blockingPhaseId?: string | null; blockingAssignmentIds?: string[] }>;
  * }} params
  */
 export function renderCourseOutlineDrawer({
@@ -57,6 +58,7 @@ export function renderCourseOutlineDrawer({
   activePhaseId = null,
   activeLessonId = null,
   courseProgress = null,
+  lessonLockById = {},
 }) {
   return `
     <div class="drawer-backdrop" id="course-outline-backdrop" hidden>
@@ -101,15 +103,16 @@ export function renderCourseOutlineDrawer({
                       .map((les, lIdx) => {
                         const lp = progressByLesson.get(les.id);
                         const isLesActive = les.id === activeLessonId;
+                        const isLocked = Boolean(lessonLockById?.[les.id]?.locked);
                         const lesUrl = `/courses/${course.slug}/phases/${phase.id}/lessons/${les.id}`;
                         return `
-                          <a href="${escapeHtml(lesUrl)}" data-link class="drawer-lesson-link ${isLesActive ? 'is-current' : ''}">
+                          <a href="${escapeHtml(lesUrl)}" data-link class="drawer-lesson-link ${isLesActive ? 'is-current' : ''} ${isLocked ? 'is-locked' : ''}" ${isLocked ? 'aria-disabled="true"' : ''}>
                             <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                               <span class="mono-num" style="color:var(--color-text-muted);">${phase.position}.${lIdx + 1}</span>
                               ${escapeHtml(les.title)}
                             </span>
-                            <span style="flex-shrink:0; font-size:11.5px; font-weight:600; color:${lp?.completed ? 'var(--color-green)' : isLesActive ? 'var(--color-blue)' : 'var(--color-text-muted)'};">
-                              ${lp?.completed ? 'Done' : isLesActive ? 'Reading' : `${les.estMinutes}m`}
+                            <span style="flex-shrink:0; font-size:11.5px; font-weight:600; color:${isLocked ? 'var(--color-amber)' : lp?.completed ? 'var(--color-green)' : isLesActive ? 'var(--color-blue)' : 'var(--color-text-muted)'};">
+                              ${isLocked ? 'Locked' : lp?.completed ? 'Done' : isLesActive ? 'Reading' : `${les.estMinutes}m`}
                             </span>
                           </a>
                         `;

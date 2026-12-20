@@ -143,11 +143,18 @@ export async function adminUpsertCategory(
 /**
  * @param {{
  *   includeDrafts?: boolean;
+ *   includeArchived?: boolean;
+ *   includeRetired?: boolean;
  *   client?: import('../../types/kord.d.ts').AppSupabaseClient | null;
  * }} [opts]
  * @returns {Promise<import('../../types/kord.d.ts').Skill[]>}
  */
-export async function listSkills({ includeDrafts = false, client: clientOverride = supabase } = {}) {
+export async function listSkills({
+  includeDrafts = false,
+  includeArchived = false,
+  includeRetired = false,
+  client: clientOverride = supabase,
+} = {}) {
   const client = requireSupabaseClient(clientOverride);
   const [{ data: skillsData, error }, { data: coursesData }, { data: linksData }] = await Promise.all([
     client.from('skills').select('*').order('title'),
@@ -180,7 +187,13 @@ export async function listSkills({ includeDrafts = false, client: clientOverride
         .sort((a, b) => Number(a.position || 0) - Number(b.position || 0));
       const publishedCourses = allSkillCourses.filter((c) => c.publicationStatus === 'published');
       const draftCourseCount = allSkillCourses.filter((c) => c.publicationStatus === 'draft').length;
-      const visibleCourses = includeDrafts ? allSkillCourses : publishedCourses;
+      const archivedCourseCount = allSkillCourses.filter((c) => c.publicationStatus === 'archived').length;
+      const visibleCourses = allSkillCourses.filter(
+        (c) =>
+          c.publicationStatus === 'published' ||
+          (includeDrafts && c.publicationStatus === 'draft') ||
+          (includeArchived && c.publicationStatus === 'archived')
+      );
       return {
         ...s,
         categoryId: s.category_id,
@@ -188,31 +201,44 @@ export async function listSkills({ includeDrafts = false, client: clientOverride
         prerequisites: s.prerequisites || [],
         supportedByCourseSlug: s.supported_by_course_slug || null,
         publicationStatus: s.publication_status || 'published',
+        isCatalogueActive: s.is_catalogue_active !== false,
+        retiredAt: s.retired_at || null,
         roadmapStatus: publishedCourses.length > 0 ? 'full' : 'coming_soon',
         estHours: Number(s.est_hours || 4),
         courses: visibleCourses,
         courseCount: publishedCourses.length,
         draftCourseCount,
+        archivedCourseCount,
         totalCourseCount: allSkillCourses.length,
       };
     })
-    .filter((s) => includeDrafts || s.publicationStatus === 'published');
+    .filter((s) => {
+      const showRetired = includeRetired || includeArchived;
+      if (!s.isCatalogueActive && !showRetired) return false;
+      if (!s.isCatalogueActive && showRetired) return true;
+      return (
+        s.publicationStatus === 'published' ||
+        (includeDrafts && (s.publicationStatus === 'draft' || s.publicationStatus === 'coming_soon')) ||
+        (includeArchived && s.publicationStatus === 'archived')
+      );
+    });
 }
 
 /**
  * @param {string} slug
  * @param {{
  *   includeDrafts?: boolean;
+ *   includeArchived?: boolean;
  *   client?: import('../../types/kord.d.ts').AppSupabaseClient | null;
  * }} [opts]
  * @returns {Promise<import('../../types/kord.d.ts').Skill | null>}
  */
 export async function getSkillBySlug(
   slug,
-  { includeDrafts = false, client: clientOverride = supabase } = {}
+  { includeDrafts = false, includeArchived = false, client: clientOverride = supabase } = {}
 ) {
   const client = requireSupabaseClient(clientOverride);
-  const allSkills = await listSkills({ includeDrafts, client });
+  const allSkills = await listSkills({ includeDrafts, includeArchived, client });
   const skill = allSkills.find((s) => s.slug === slug);
   if (!skill) return null;
 
@@ -224,8 +250,14 @@ export async function getSkillBySlug(
         .select('*, course_skills!course_skills_course_id_fkey(skill_id), phases(*, lessons(*), activities(*))')
         .eq('skill_id', skill.id)
         .order('position'),
-      client.from('quizzes').select('id, course_id, phase_id, quiz_type, title').eq('skill_id', skill.id),
-      client.from('challenges').select('id, course_id, title').eq('skill_id', skill.id),
+      client
+        .from('quizzes')
+        .select('id, course_id, phase_id, quiz_type, title, publication_status')
+        .eq('skill_id', skill.id),
+      client
+        .from('challenges')
+        .select('id, course_id, title, publication_status')
+        .eq('skill_id', skill.id),
     ]);
 
   const extraCourseIds = (extraLinks || []).map((r) => r.course_id);
@@ -245,30 +277,49 @@ export async function getSkillBySlug(
   [...(directCourses || []), ...extraCourses].forEach((row) => mergedMap.set(row.id, row));
 
   const courses = [...mergedMap.values()]
-    .map((c) => mapFullCourse(c, { includeDrafts }))
-    .filter((c) => includeDrafts || c.publicationStatus === 'published')
+    .map((c) => mapFullCourse(c, { includeDrafts, includeArchived }))
+    .filter(
+      (c) =>
+        c.publicationStatus === 'published' ||
+        (includeDrafts && c.publicationStatus === 'draft') ||
+        (includeArchived && c.publicationStatus === 'archived')
+    )
     .sort((a, b) => Number(a.position || 0) - Number(b.position || 0));
 
-  const skillCheck = (quizzesData || []).find((q) => q.quiz_type === 'skill_check');
+  const visibleQuizzes = (quizzesData || []).filter(
+    (q) =>
+      (q.publication_status || 'published') === 'published' ||
+      (includeDrafts && q.publication_status === 'draft') ||
+      (includeArchived && q.publication_status === 'archived')
+  );
+  const visibleChallenges = (challengesData || []).filter(
+    (ch) =>
+      (ch.publication_status || 'published') === 'published' ||
+      (includeDrafts && ch.publication_status === 'draft') ||
+      (includeArchived && ch.publication_status === 'archived')
+  );
+  const skillCheck = visibleQuizzes.find((q) => q.quiz_type === 'skill_check');
 
   return {
     ...skill,
     courses,
     courseCount: courses.length,
     skillCheckQuizId: skillCheck?.id || null,
-    challengeId: challengesData?.[0]?.id || null,
+    challengeId: visibleChallenges[0]?.id || null,
   };
 }
 
 /**
  * @param {{
  *   includeDrafts?: boolean;
+ *   includeArchived?: boolean;
  *   client?: import('../../types/kord.d.ts').AppSupabaseClient | null;
  * }} [opts]
  * @returns {Promise<(import('../../types/kord.d.ts').Course & { associatedSkills?: import('../../types/kord.d.ts').Skill[] })[]>}
  */
 export async function listAllCourses({
   includeDrafts = true,
+  includeArchived = false,
   client: clientOverride = supabase,
 } = {}) {
   const client = requireSupabaseClient(clientOverride);
@@ -291,38 +342,64 @@ export async function listAllCourses({
         }
       });
       return {
-        ...mapFullCourse(c, { includeDrafts }),
+        ...mapFullCourse(c, { includeDrafts, includeArchived }),
         categoryId: primarySkill?.category_id || null,
         categoryName: primarySkill?.category || '',
         skill: primarySkill,
         associatedSkills: Array.from(secondaryMap.values()),
       };
     })
-    .filter((c) => includeDrafts || c.publicationStatus === 'published');
+    .filter(
+      (c) =>
+        c.publicationStatus === 'published' ||
+        (includeDrafts && c.publicationStatus === 'draft') ||
+        (includeArchived && c.publicationStatus === 'archived')
+    );
 }
 
 /**
- * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | {
+ *   includeDrafts?: boolean;
+ *   includeArchived?: boolean;
+ *   client?: import('../../types/kord.d.ts').AppSupabaseClient | null;
+ * } | null} [optsOrClient]
  * @returns {Promise<import('../../types/kord.d.ts').Challenge[]>}
  */
-export async function listAllChallenges(clientOverride = supabase) {
-  const client = requireSupabaseClient(clientOverride);
+export async function listAllChallenges(optsOrClient = supabase) {
+  const isOptions =
+    optsOrClient &&
+    typeof optsOrClient === 'object' &&
+    !('from' in optsOrClient) &&
+    optsOrClient !== supabase;
+  const includeDrafts = isOptions ? Boolean(/** @type {any} */ (optsOrClient).includeDrafts) : false;
+  const includeArchived = isOptions ? Boolean(/** @type {any} */ (optsOrClient).includeArchived) : false;
+  const client = requireSupabaseClient(
+    isOptions ? /** @type {any} */ (optsOrClient).client ?? supabase : optsOrClient
+  );
   const { data, error } = await client.from('challenges').select('*');
   if (error) throw error;
-  return (data || []).map(mapChallenge);
+  return (data || [])
+    .map(mapChallenge)
+    .filter(
+      (ch) =>
+        (ch.publicationStatus || 'published') === 'published' ||
+        (includeDrafts && ch.publicationStatus === 'draft') ||
+        (includeArchived && ch.publicationStatus === 'archived')
+    );
 }
 
 /**
  * @param {string} slug
  * @param {{
  *   includeDrafts?: boolean;
+ *   includeArchived?: boolean;
  *   client?: import('../../types/kord.d.ts').AppSupabaseClient | null;
  * }} [opts]
  * @returns {Promise<(import('../../types/kord.d.ts').Course & { associatedSkills?: import('../../types/kord.d.ts').Skill[]; versions?: import('../../types/kord.d.ts').CourseVersion[] }) | null>}
  */
 export async function getCourseBySlug(
   slug,
-  { includeDrafts = false, client: clientOverride = supabase } = {}
+  { includeDrafts = false, includeArchived = false, client: clientOverride = supabase } = {}
 ) {
   const client = requireSupabaseClient(clientOverride);
   const { data, error } = await client
@@ -333,15 +410,26 @@ export async function getCourseBySlug(
     .eq('slug', slug)
     .single();
   if (error || !data) return null;
-  if (!includeDrafts && data.publication_status !== 'published') return null;
-  const course = mapFullCourse(data, { includeDrafts });
+  const status = data.publication_status || 'published';
+  const isAllowed =
+    status === 'published' ||
+    (includeDrafts && status === 'draft') ||
+    (includeArchived && status === 'archived');
+  if (!isAllowed) return null;
+  const course = mapFullCourse(data, { includeDrafts, includeArchived });
   const primarySkill = data.skills || null;
   /** @type {Map<string, import('../../types/kord.d.ts').Skill>} */
   const associatedSkillMap = new Map();
   if (primarySkill?.id) associatedSkillMap.set(primarySkill.id, primarySkill);
   (data.course_skills || []).forEach((/** @type {any} */ cs) => {
     const sk = cs?.skills;
-    if (sk?.id && (includeDrafts || (sk.publication_status || 'published') === 'published')) {
+    const skPub = sk?.publication_status || 'published';
+    if (
+      sk?.id &&
+      (skPub === 'published' ||
+        (includeDrafts && skPub === 'draft') ||
+        (includeArchived && skPub === 'archived'))
+    ) {
       if (!associatedSkillMap.has(sk.id)) associatedSkillMap.set(sk.id, sk);
     }
   });
@@ -375,10 +463,24 @@ export async function getCourseBySlug(
         createdAt: v.created_at,
       })),
     assessments: (assessments || [])
-      .filter((/** @type {any} */ a) => includeDrafts || (a.publication_status || 'published') === 'published')
+      .filter((/** @type {any} */ a) => {
+        const pub = a.publication_status || 'published';
+        return (
+          pub === 'published' ||
+          (includeDrafts && pub === 'draft') ||
+          (includeArchived && pub === 'archived')
+        );
+      })
       .map((/** @type {any} */ a) => {
         const qs = Array.isArray(a.questions)
-          ? a.questions.filter((/** @type {any} */ q) => includeDrafts || (q.publication_status || 'published') === 'published')
+          ? a.questions.filter((/** @type {any} */ q) => {
+              const qPub = q.publication_status || 'published';
+              return (
+                qPub === 'published' ||
+                (includeDrafts && qPub === 'draft') ||
+                (includeArchived && qPub === 'archived')
+              );
+            })
           : [];
         return {
           id: a.id,
@@ -398,7 +500,16 @@ export async function getCourseBySlug(
           questions: qs,
         };
       }),
-    challenges: (challenges || []).map(mapChallenge),
+    challenges: (challenges || [])
+      .map(mapChallenge)
+      .filter((/** @type {any} */ ch) => {
+        const chPub = ch.publicationStatus || 'published';
+        return (
+          chPub === 'published' ||
+          (includeDrafts && chPub === 'draft') ||
+          (includeArchived && chPub === 'archived')
+        );
+      }),
   };
 }
 
@@ -406,17 +517,88 @@ export async function getCourseBySlug(
  * @param {string} courseId
  * @param {{
  *   includeDrafts?: boolean;
+ *   includeArchived?: boolean;
  *   client?: import('../../types/kord.d.ts').AppSupabaseClient | null;
  * }} [opts]
  */
 export async function getCourseById(
   courseId,
-  { includeDrafts = false, client: clientOverride = supabase } = {}
+  { includeDrafts = false, includeArchived = false, client: clientOverride = supabase } = {}
 ) {
   const client = requireSupabaseClient(clientOverride);
   const { data } = await client.from('courses').select('slug').eq('id', courseId).single();
   if (!data) return null;
-  return getCourseBySlug(data.slug, { includeDrafts, client });
+  return getCourseBySlug(data.slug, { includeDrafts, includeArchived, client });
+}
+
+/**
+ * Fetches archived legacy courses and skills linked to an authenticated learner's historical records.
+ * @param {string | null | undefined} userId
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ */
+export async function listArchivedLearnerHistory(userId, clientOverride = supabase) {
+  if (!userId) return { archivedCourses: [], archivedSkillLevels: [] };
+  const client = requireSupabaseClient(clientOverride);
+  const [{ data: enrollments }, { data: completions }, { data: userSkills }] = await Promise.all([
+    client
+      .from('course_enrollments')
+      .select('id, course_id, skill_id, status, completion_state, enrolled_at, completed_at, updated_at, courses!course_enrollments_course_id_fkey(id, slug, title, difficulty, estimated_duration_weeks, publication_status, skills!courses_skill_id_fkey(title, slug))')
+      .eq('user_id', userId)
+      .order('updated_at', { ascending: false }),
+    client
+      .from('course_completions')
+      .select('course_id, completion_state, practical_approved, completed_at')
+      .eq('user_id', userId),
+    client
+      .from('user_skills')
+      .select('id, skill_id, level, updated_at, skills!user_skills_skill_id_fkey(id, slug, title, category, publication_status, is_catalogue_active, retired_at)')
+      .eq('user_id', userId)
+      .order('updated_at', { ascending: false }),
+  ]);
+
+  const compByCourse = new Map((completions || []).map((/** @type {any} */ c) => [c.course_id, c]));
+
+  const archivedCourses = (enrollments || [])
+    .filter((/** @type {any} */ e) => e.courses?.publication_status === 'archived')
+    .map((/** @type {any} */ e) => {
+      const c = e.courses;
+      const sk = Array.isArray(c.skills) ? c.skills[0] || null : c.skills || null;
+      const comp = compByCourse.get(c.id);
+      return {
+        id: c.id,
+        slug: c.slug,
+        title: c.title,
+        skillTitle: sk?.title || '',
+        skillSlug: sk?.slug || '',
+        difficulty: c.difficulty || 'Beginner',
+        estimatedDurationWeeks: c.estimated_duration_weeks || 4,
+        status: e.status,
+        completionState: comp?.completion_state || e.completion_state || 'in_progress',
+        practicalApproved: Boolean(comp?.practical_approved),
+        completedAt: comp?.completed_at || e.completed_at || null,
+        updatedAt: e.updated_at,
+        publicationStatus: c.publication_status,
+      };
+    });
+
+  const archivedSkillLevels = (userSkills || [])
+    .filter(
+      (/** @type {any} */ us) =>
+        us.skills?.publication_status === 'archived' || us.skills?.is_catalogue_active === false
+    )
+    .map((/** @type {any} */ us) => ({
+      skillId: us.skill_id,
+      slug: us.skills.slug,
+      title: us.skills.title,
+      category: us.skills.category || '',
+      level: us.level,
+      updatedAt: us.updated_at,
+      publicationStatus: us.skills.publication_status,
+      isCatalogueActive: us.skills.is_catalogue_active !== false,
+      retiredAt: us.skills.retired_at || null,
+    }));
+
+  return { archivedCourses, archivedSkillLevels };
 }
 
 /**
@@ -487,6 +669,28 @@ export async function adminUpsertSkill(payload, clientOverride = supabase) {
     if (error) throw error;
     return data;
   });
+}
+
+/**
+ * Retires or restores a skill in the active learner catalogue using additive
+ * is_catalogue_active and retired_at columns without altering publication_status.
+ * @param {string} skillId
+ * @param {boolean} isActive
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ */
+export async function adminSetSkillCatalogueActive(skillId, isActive, clientOverride = supabase) {
+  const client = requireSupabaseClient(clientOverride);
+  const { data, error } = await client
+    .from('skills')
+    .update({
+      is_catalogue_active: Boolean(isActive),
+      retired_at: isActive ? null : new Date().toISOString(),
+    })
+    .eq('id', skillId)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
 }
 
 /**
@@ -1080,6 +1284,7 @@ export async function adminUpsertChallenge(payload, clientOverride = supabase) {
         allowed_mime_types: payload.allowedMimeTypes || DEFAULT_ALLOWED_MIME_TYPES.slice(0, 6),
         max_file_size_mb: Number(payload.maxFileSizeMb || 25),
         is_required: payload.isRequired !== false,
+        publication_status: payload.publicationStatus || 'published',
         rubric: normalizedRubric,
       })
       .select()
@@ -1455,10 +1660,14 @@ function mapCourseSummary(c) {
 
 /**
  * @param {Record<string, any>} c
- * @param {{ includeDrafts?: boolean }} [opts]
+ * @param {{ includeDrafts?: boolean; includeArchived?: boolean }} [opts]
  * @returns {import('../../types/kord.d.ts').Course}
  */
-function mapFullCourse(c, { includeDrafts = false } = {}) {
+function mapFullCourse(c, { includeDrafts = false, includeArchived = false } = {}) {
+  const allowPhaseStatus = (/** @type {string} */ status) =>
+    status === 'published' ||
+    (includeDrafts && status === 'draft') ||
+    (includeArchived && status === 'archived');
   const linked = (c.course_skills || []).map((/** @type {any} */ cs) => cs.skill_id).filter(Boolean);
   return {
     id: c.id,
@@ -1489,7 +1698,7 @@ function mapFullCourse(c, { includeDrafts = false } = {}) {
     publicationStatus: c.publication_status || 'published',
     position: Number(c.position || 1),
     phases: (c.phases || [])
-      .filter((/** @type {any} */ p) => includeDrafts || (p.publication_status || 'published') === 'published')
+      .filter((/** @type {any} */ p) => allowPhaseStatus(p.publication_status || 'published'))
       .slice()
       .sort((/** @type {any} */ a, /** @type {any} */ b) => a.position - b.position)
       .map((/** @type {any} */ p) => ({
@@ -1518,7 +1727,7 @@ function mapFullCourse(c, { includeDrafts = false } = {}) {
             resources: a.resources || [],
           })),
         lessons: (p.lessons || [])
-          .filter((/** @type {any} */ l) => includeDrafts || (l.publication_status || 'published') === 'published')
+          .filter((/** @type {any} */ l) => allowPhaseStatus(l.publication_status || 'published'))
           .slice()
           .sort((/** @type {any} */ a, /** @type {any} */ b) => a.position - b.position)
           .map((/** @type {any} */ l) => ({
@@ -1571,6 +1780,7 @@ function mapChallenge(c) {
     allowedMimeTypes: c.allowed_mime_types || [],
     maxFileSizeMb: Number(c.max_file_size_mb || 25),
     isRequired: c.is_required !== false,
+    publicationStatus: c.publication_status || 'published',
     rubric: c.rubric || [],
   };
 }

@@ -190,13 +190,14 @@ function buildLessonQuestionBank({
   // 1. Existing authored knowledge checks embedded in the lesson
   for (let i = 0; i < mat.legacyChecks.length; i++) {
     const lc = mat.legacyChecks[i];
+    const opts = Array.isArray(lc.options) ? lc.options.slice() : [];
     pushUnique({
       questionType: 'multiple_choice',
       difficulty: 'medium',
       marks: 1,
-      prompt: lc.prompt,
-      options: lc.options.slice(),
-      correctIndex: Math.min(Math.max(0, Number(lc.correctIndex ?? 0)), lc.options.length - 1),
+      prompt: String(lc.prompt || ''),
+      options: opts,
+      correctIndex: Math.min(Math.max(0, Number(lc.correctIndex ?? 0)), Math.max(0, opts.length - 1)),
       explanation:
         lc.explanation ||
         `This directly verifies a core concept taught in "${lesson.title}".`,
@@ -560,13 +561,25 @@ function buildLessonQuestionBank({
     },
   ];
 
+  const applicationContexts = [
+    ...objectives.map((o) => compactPhrase(o, 55)),
+    ...mat.steps.flatMap((s) => s.items.map((it) => compactPhrase(it, 55))),
+    ...mat.definitions.map((d) => compactPhrase(d.term, 55)),
+    ...mat.callouts.map((c) => compactPhrase(c.title, 55)),
+    ...takeaways.map((t) => compactPhrase(t, 55)),
+  ].filter(Boolean);
+
   let pass = 0;
-  while (candidates.length < bankSize && pass < 24) {
+  while (candidates.length < bankSize && pass < 96) {
     const angleIdx = pass % focusAngles.length;
+    const round = Math.floor(pass / focusAngles.length);
     const angle = focusAngles[angleIdx];
-    const objRef = objectives[pass % Math.max(1, objectives.length)] || lesson.title;
-    const stepRef = mat.steps[0]?.items?.[pass % Math.max(1, mat.steps[0]?.items?.length || 1)] || '';
-    const suffix = pass >= focusAngles.length ? ` (Applied focus: ${compactPhrase(stepRef || objRef, 60)})` : '';
+    const focusTopic =
+      applicationContexts[pass % Math.max(1, applicationContexts.length)] || lesson.title;
+    const suffix =
+      round === 0
+        ? ''
+        : ` (Case ${round} — Focus: ${compactPhrase(focusTopic, 52)})`;
 
     if (angle.qType === 'true_false') {
       pushUnique({
@@ -574,13 +587,13 @@ function buildLessonQuestionBank({
         difficulty: 'easy',
         marks: 1,
         prompt: `${angle.stem}${suffix}`,
-        options: angle.options,
-        correctIndex: angle.correctIndex,
-        explanation: angle.explanation,
+        options: (angle.options || ['True', 'False']).slice(),
+        correctIndex: angle.correctIndex ?? 0,
+        explanation: angle.explanation || '',
       });
     } else {
       const arranged = placeCorrectOption(
-        [angle.correct, ...angle.distractors],
+        [angle.correct || '', ...(angle.distractors || [])],
         0,
         (pass + 2) % 4
       );
@@ -833,7 +846,7 @@ function buildCourseFinalQuestionBank({
         explanation: dim.explanation,
       });
     } else {
-      const arr = placeCorrectOption([dim.correct, ...dim.distractors], 0, candidates.length % 4);
+      const arr = placeCorrectOption([dim.correct || '', ...(dim.distractors || [])], 0, candidates.length % 4);
       pushDistinct({
         questionType: 'scenario',
         difficulty: 'hard',
@@ -891,9 +904,19 @@ function buildCourseFinalQuestionBank({
   }
 
   return candidates.slice(0, bankSize).map((item, idx) => ({
-    ...item,
     id: item.id || `${quizId}-q-${idx + 1}`,
     position: idx + 1,
+    questionType: String(item.questionType || 'multiple_choice'),
+    difficulty: String(item.difficulty || 'medium'),
+    marks: Number(item.marks || 1),
+    prompt: String(item.prompt || ''),
+    contextText: String(item.contextText || ''),
+    options: Array.isArray(item.options) ? item.options : [],
+    correctIndex: Number(item.correctIndex ?? 0),
+    correctIndices: Array.isArray(item.correctIndices) ? item.correctIndices : null,
+    acceptedAnswers: Array.isArray(item.acceptedAnswers) ? item.acceptedAnswers : null,
+    correctOrder: Array.isArray(item.correctOrder) ? item.correctOrder : null,
+    explanation: String(item.explanation || ''),
     publicationStatus: 'published',
   }));
 }

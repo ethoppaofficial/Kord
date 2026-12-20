@@ -41,7 +41,7 @@ create table if not exists public.skills (
   prerequisites jsonb not null default '[]'::jsonb,
   supported_by_course_slug text,
   roadmap_status text not null default 'full' check (roadmap_status in ('full', 'coming_soon')),
-  publication_status text not null default 'published' check (publication_status in ('published', 'draft', 'coming_soon')),
+  publication_status text not null default 'published' check (publication_status in ('published', 'draft', 'coming_soon', 'archived')),
   est_hours numeric(5,1) not null default 2.0,
   outcomes jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now()
@@ -253,6 +253,7 @@ create table if not exists public.challenges (
   allowed_mime_types jsonb not null default '[]'::jsonb,
   max_file_size_mb integer not null default 25,
   is_required boolean not null default true,
+  publication_status text not null default 'published' check (publication_status in ('published', 'draft', 'archived')),
   rubric jsonb not null default '[]'::jsonb
 );
 alter table public.challenges add column if not exists course_id uuid references public.courses(id) on delete cascade;
@@ -266,6 +267,7 @@ alter table public.challenges add column if not exists allowed_evidence_types js
 alter table public.challenges add column if not exists allowed_mime_types jsonb not null default '[]'::jsonb;
 alter table public.challenges add column if not exists max_file_size_mb integer not null default 25;
 alter table public.challenges add column if not exists is_required boolean not null default true;
+alter table public.challenges add column if not exists publication_status text not null default 'published';
 
 create table if not exists public.course_enrollments (
   id uuid primary key default gen_random_uuid(),
@@ -559,6 +561,10 @@ begin
   alter table public.phases add constraint phases_publication_status_check
     check (publication_status in ('published', 'draft', 'archived'));
 
+  alter table public.challenges drop constraint if exists challenges_publication_status_check;
+  alter table public.challenges add constraint challenges_publication_status_check
+    check (publication_status in ('published', 'draft', 'archived'));
+
   alter table public.submissions drop constraint if exists submissions_score_bounds_check;
   alter table public.submissions add constraint submissions_score_bounds_check
     check (
@@ -583,6 +589,7 @@ create index if not exists idx_questions_quiz on public.questions(quiz_id, posit
 create index if not exists idx_questions_quiz_pub on public.questions(quiz_id, publication_status, position);
 create index if not exists idx_challenges_course on public.challenges(course_id);
 create index if not exists idx_challenges_skill on public.challenges(skill_id);
+create index if not exists idx_challenges_pub_status on public.challenges(publication_status);
 create index if not exists idx_course_enrollments_user on public.course_enrollments(user_id, status);
 create index if not exists idx_course_completions_user on public.course_completions(user_id, completion_state);
 create index if not exists idx_lesson_progress_user on public.lesson_progress(user_id, course_id, completed);
@@ -630,3 +637,112 @@ create index if not exists idx_content_imports_snapshot_version
   on public.content_imports(snapshot_version_id);
 create index if not exists idx_course_versions_source_import
   on public.course_versions(source_import_id);
+
+-- Lesson Assignments (20261130000016)
+create table if not exists public.lesson_assignments (
+  id uuid primary key default gen_random_uuid(),
+  lesson_id uuid not null references public.lessons(id) on delete restrict,
+  position integer not null default 1 check (position >= 1),
+  title text not null,
+  instructions text not null default '',
+  expected_deliverables jsonb not null default '[]'::jsonb,
+  learner_guidance text not null default '',
+  required boolean not null default true,
+  publication_status text not null default 'draft' check (publication_status in ('draft', 'published', 'archived')),
+  allow_text boolean not null default true,
+  allow_files boolean not null default false,
+  allow_links boolean not null default false,
+  require_explanation boolean not null default false,
+  allowed_mime_types jsonb not null default '[]'::jsonb,
+  allowed_extensions jsonb not null default '[]'::jsonb,
+  max_file_size_bytes bigint not null default 26214400 check (max_file_size_bytes > 0 and max_file_size_bytes <= 52428800),
+  max_attachments integer not null default 5 check (max_attachments >= 1 and max_attachments <= 10),
+  min_text_length integer not null default 20 check (min_text_length >= 0),
+  max_text_length integer not null default 20000 check (max_text_length >= min_text_length and max_text_length <= 50000),
+  max_score integer not null default 20 check (max_score > 0),
+  rubric jsonb not null default '[]'::jsonb,
+  due_at timestamptz,
+  version_number integer not null default 1 check (version_number >= 1),
+  created_by uuid references public.profiles(id) on delete set null,
+  updated_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint lesson_assignments_at_least_one_method check (allow_text or allow_files or allow_links)
+);
+
+create table if not exists public.lesson_assignment_submissions (
+  id uuid primary key default gen_random_uuid(),
+  assignment_id uuid not null references public.lesson_assignments(id) on delete restrict,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  course_id uuid not null references public.courses(id) on delete cascade,
+  lesson_id uuid not null references public.lessons(id) on delete restrict,
+  version_number integer not null default 0 check (version_number >= 0),
+  status text not null default 'draft' check (status in ('draft', 'submitted', 'needs_revision', 'approved')),
+  response_text text not null default '',
+  external_links jsonb not null default '[]'::jsonb,
+  explanation text not null default '',
+  assignment_snapshot jsonb not null default '{}'::jsonb,
+  rubric_scores jsonb not null default '{}'::jsonb,
+  score_total integer,
+  score_max integer,
+  feedback text not null default '',
+  reviewed_by uuid references public.profiles(id) on delete set null,
+  reviewed_at timestamptz,
+  decision_at timestamptz,
+  submitted_at timestamptz,
+  idempotency_key text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint lesson_assignment_sub_score_bounds check (
+    (score_total is null or score_total >= 0)
+    and (score_max is null or score_max >= 1)
+  )
+);
+
+create table if not exists public.lesson_assignment_submission_files (
+  id uuid primary key default gen_random_uuid(),
+  submission_id uuid not null references public.lesson_assignment_submissions(id) on delete cascade,
+  assignment_id uuid not null references public.lesson_assignments(id) on delete restrict,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  storage_bucket text not null default 'evidence' check (storage_bucket = 'evidence'),
+  storage_path text not null,
+  original_filename text not null,
+  safe_filename text not null,
+  detected_mime_type text not null default '',
+  file_size_bytes bigint not null check (file_size_bytes > 0 and file_size_bytes <= 52428800),
+  checksum text not null default '',
+  uploaded_at timestamptz not null default now(),
+  unique (submission_id, storage_path),
+  unique (storage_path)
+);
+
+create index if not exists idx_lesson_assignments_lesson
+  on public.lesson_assignments(lesson_id, position, created_at);
+
+create unique index if not exists uq_lesson_assignment_active_draft
+  on public.lesson_assignment_submissions(assignment_id, user_id)
+  where status = 'draft';
+
+create unique index if not exists uq_lesson_assignment_submitted_version
+  on public.lesson_assignment_submissions(assignment_id, user_id, version_number)
+  where status <> 'draft';
+
+create unique index if not exists uq_lesson_assignment_sub_idem
+  on public.lesson_assignment_submissions(user_id, idempotency_key)
+  where idempotency_key is not null;
+
+create index if not exists idx_lesson_assignment_sub_user
+  on public.lesson_assignment_submissions(user_id, assignment_id, status);
+
+create index if not exists idx_lesson_assignment_sub_course_lesson
+  on public.lesson_assignment_submissions(course_id, lesson_id, status);
+
+create index if not exists idx_lesson_assignment_sub_queue
+  on public.lesson_assignment_submissions(status, submitted_at desc);
+
+create index if not exists idx_lesson_assignment_files_sub
+  on public.lesson_assignment_submission_files(submission_id, uploaded_at);
+
+create index if not exists idx_lesson_assignment_files_user
+  on public.lesson_assignment_submission_files(user_id, assignment_id);
+

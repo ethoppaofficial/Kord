@@ -11,7 +11,7 @@ import { showToast } from '../../components/Toast.js';
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
-export async function renderCoursePhasePage({ params, session, navigate, rerender }) {
+export async function renderCoursePhasePage({ params, session, navigate, rerender, supabaseClient }) {
   const userId = session?.user?.id || '';
   const targetUrl = `/courses/${params.slug}/phases/${params.phaseId}`;
 
@@ -20,6 +20,7 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
     phaseId: params.phaseId,
     userId,
     requireEnrollment: true,
+    client: supabaseClient,
   });
 
   if (ctx.status !== 'ok') {
@@ -40,6 +41,8 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
     challenges,
     quizAttempts,
     submissions,
+    lessonAssignments = [],
+    lessonLockById = {},
   } = ctx;
 
   if (!phase) {
@@ -77,6 +80,7 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
         challenges,
         activePhaseId: phase.id,
         courseProgress,
+        lessonLockById,
       })}
 
       <div class="page-header">
@@ -102,7 +106,7 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
 
       <section class="card" style="margin-bottom:22px; display:flex; flex-direction:column; gap:12px;">
         ${renderProgressRail({
-          label: `Module progress (${pp?.completedLessonsCount || 0}/${pp?.requiredLessonsCount || 0} lessons · ${pp?.completedActivitiesCount || 0}/${pp?.requiredActivitiesCount || 0} activities · ${pp?.passedAssessmentsCount || 0}/${pp?.assessmentsCount || 0} assessments)`,
+          label: `Module progress (${pp?.completedLessonsCount || 0}/${pp?.requiredLessonsCount || 0} lessons · ${pp?.completedActivitiesCount || 0}/${pp?.requiredActivitiesCount || 0} activities · ${pp?.passedAssessmentsCount || 0}/${pp?.assessmentsCount || 0} assessments${(pp?.requiredLessonAssignmentsCount || 0) > 0 ? ` · ${pp?.approvedLessonAssignmentsCount || 0}/${pp?.requiredLessonAssignmentsCount || 0} assignments` : ''})`,
           value: pp?.progressPercent || 0,
           max: 100,
           detail: `${pp?.progressPercent || 0}%`,
@@ -129,17 +133,22 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
                   .map((les, idx) => {
                     const lp = progressByLesson.get(les.id);
                     const isDone = Boolean(lp?.completed);
+                    const lockInfo = lessonLockById?.[les.id] || null;
+                    const isLocked = Boolean(lockInfo?.locked);
                     const lessonUrl = `/courses/${course.slug}/phases/${phase.id}/lessons/${les.id}`;
                     const hasVideos = (les.videos || []).length > 0;
+                    const publishedLessonAssCount = lessonAssignments.filter(
+                      (a) => a.lessonId === les.id && a.publicationStatus === 'published'
+                    ).length;
 
                     const lessonQuiz = visibleAssessments.find((a) => a.lessonId === les.id);
                     const lessonQuizPassed = lessonQuiz
                       ? quizAttempts.some((a) => a.quizId === lessonQuiz.id && a.passed === true && a.reviewStatus !== 'pending_review')
                       : false;
-                    const lessonQCount = lessonQuiz ? Number(lessonQuiz.questionCount || lessonQuiz.questions?.length || 20) : 0;
+                    const lessonQCount = lessonQuiz ? Number(lessonQuiz.questionCount ?? lessonQuiz.questions?.length ?? 0) : 0;
 
                     return `
-                      <div class="divider-row" style="align-items:center; flex-wrap:wrap; gap:12px;">
+                      <div class="divider-row ${isLocked ? 'is-locked-row' : ''}" style="align-items:center; flex-wrap:wrap; gap:12px;">
                         <div style="min-width:0; flex:1;">
                           <div class="meta-line" style="margin-bottom:2px;">
                             <span class="mono-num">Lesson ${phase.position}.${idx + 1}</span>
@@ -147,27 +156,39 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
                             <span class="mono-num">${les.estMinutes} min</span>
                             <span class="meta-sep" aria-hidden="true">·</span>
                             <span>${les.isRequired === false ? 'Optional' : 'Required'}</span>
+                            ${publishedLessonAssCount > 0 ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${publishedLessonAssCount} assignment${publishedLessonAssCount === 1 ? '' : 's'}</span>` : ''}
                             ${lessonQuiz ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${lessonQCount}q assessment (${formatTimerSeconds(computeAssessmentDurationSeconds(lessonQCount, lessonQuiz.secondsPerQuestion || 20))})</span>` : ''}
                             ${hasVideos ? `<span class="meta-sep" aria-hidden="true">·</span><span>Video included</span>` : ''}
                           </div>
-                          <a href="${escapeHtml(lessonUrl)}" data-link style="font-size:1rem; font-weight:700; color:var(--color-navy); text-decoration:none;">
-                            ${escapeHtml(les.title)}
-                          </a>
+                          ${
+                            isLocked
+                              ? `<div style="font-size:1rem; font-weight:700; color:var(--color-text-muted);">${escapeHtml(les.title)}</div>
+                                 <div style="font-size:12.5px; color:var(--color-amber); margin-top:3px;">
+                                   Locked until prerequisite assignment in ${escapeHtml(lockInfo?.blockingLessonTitle || 'an earlier lesson')} is approved
+                                 </div>`
+                              : `<a href="${escapeHtml(lessonUrl)}" data-link style="font-size:1rem; font-weight:700; color:var(--color-navy); text-decoration:none;">
+                                   ${escapeHtml(les.title)}
+                                 </a>`
+                          }
                           ${les.introduction ? `<p class="line-clamp-2" style="font-size:13px; color:var(--color-text-secondary); margin-top:4px;">${escapeHtml(les.introduction)}</p>` : ''}
                         </div>
 
                         <div style="display:flex; align-items:center; gap:8px; flex-shrink:0; flex-wrap:wrap;">
-                          ${renderStatusBadge(isDone ? 'completed' : 'not_started')}
+                          ${renderStatusBadge(isLocked ? 'locked' : isDone ? 'completed' : 'not_started')}
                           ${
-                            lessonQuiz
+                            lessonQuiz && !isLocked
                               ? `<a href="/courses/${escapeHtml(course.slug)}/assessments/${escapeHtml(lessonQuiz.id)}" data-link class="btn btn-secondary btn-sm">
                                   ${lessonQuizPassed ? 'Assessment passed' : 'Assessment →'}
                                 </a>`
                               : ''
                           }
-                          <a href="${escapeHtml(lessonUrl)}" data-link class="btn ${isDone ? 'btn-secondary' : 'btn-primary'} btn-sm">
-                            ${isDone ? 'Review lesson' : 'Open lesson'} ${icon('arrowRight', 14)}
-                          </a>
+                          ${
+                            isLocked
+                              ? `<span class="btn btn-secondary btn-sm" aria-disabled="true" style="opacity:0.65; cursor:not-allowed;">Locked</span>`
+                              : `<a href="${escapeHtml(lessonUrl)}" data-link class="btn ${isDone ? 'btn-secondary' : 'btn-primary'} btn-sm">
+                                  ${isDone ? 'Review lesson' : 'Open lesson'} ${icon('arrowRight', 14)}
+                                </a>`
+                          }
                         </div>
                       </div>
                     `;
@@ -279,6 +300,7 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
             <h2 style="font-size:1.05rem;">Phase completion requirements</h2>
             <ul style="margin:0; padding-left:18px; font-size:13px; color:var(--color-text-secondary); display:flex; flex-direction:column; gap:5px;">
               <li>Complete all <strong class="mono-num">${pp?.requiredLessonsCount || 0}</strong> required lessons in this module</li>
+              ${(pp?.requiredLessonAssignmentsCount || 0) > 0 ? `<li>Earn approval on <strong class="mono-num">${pp?.requiredLessonAssignmentsCount || 0}</strong> required lesson assignment(s) (${pp?.approvedLessonAssignmentsCount || 0} approved)</li>` : ''}
               ${(pp?.requiredActivitiesCount || 0) > 0 ? `<li>Complete <strong class="mono-num">${pp?.requiredActivitiesCount || 0}</strong> practical activity(ies)</li>` : ''}
               ${phaseAssessments.length > 0 ? `<li>Pass <strong class="mono-num">${phaseAssessments.length}</strong> module assessment(s)</li>` : ''}
               ${phaseChallenges.length > 0 ? `<li>Earn approval on <strong class="mono-num">${phaseChallenges.length}</strong> practical challenge(s)</li>` : ''}
@@ -335,7 +357,7 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
           );
           const notes = notesEl?.value || '';
           try {
-            await togglePhaseActivityComplete(userId, course.id, actId, estMinutes, nextDone, notes);
+            await togglePhaseActivityComplete(userId, course.id, actId, estMinutes, nextDone, notes, supabaseClient);
             showToast(nextDone ? 'Practical activity marked complete!' : 'Activity updated.', 'success');
             rerender({ silent: true });
           } catch (err) {

@@ -688,7 +688,6 @@ export function renderSimplifiedLessonView(
   const mainBodyHtml = mainBlocksToHtml(article.mainBlocks, { forEditor: false });
   const hasPractical = Boolean(article.practicalApplication.instructions.trim());
   const hasSummary = Boolean(article.summary || article.takeaways.length > 0);
-  const hasQuestions = article.assessmentQuestions.length > 0;
   const hasSupplementary = article.videos.length > 0 || article.furtherReading.length > 0;
 
   const html = `
