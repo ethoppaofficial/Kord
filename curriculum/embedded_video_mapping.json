@@ -1,0 +1,519 @@
+{
+  "schema_version": "1.0.0",
+  "compatible_with": "src/lib/videoProvider.js",
+  "embed_host": "https://www.youtube-nocookie.com/embed/<videoId>?rel=0&modestbranding=1",
+  "verified_count": 23,
+  "lessons_covered": 20,
+  "date_verified": "2026-12-21",
+  "note": "ONLY live-verified embeddable YouTube videos (oEmbed HTTP 200 + embed HTML HTTP 200). Exact durations should be confirmed during final pre-import player QA. Remaining lessons remain empty until sourced and verified.",
+  "by_lesson_id": {
+    "7d4e0259-d96a-2787-9e55-776bd02d49c8": {
+      "course_slug": "communication-and-public-speaking",
+      "lesson_code": "2.1",
+      "lesson_title": "Active listening techniques",
+      "videos": [
+        {
+          "id": "vid-7wUCyjiyXdg",
+          "provider": "youtube",
+          "videoId": "7wUCyjiyXdg",
+          "role": "primary",
+          "title": "Active Listening Skills",
+          "creator": "Alexander Lyon Communication Coach",
+          "url": "https://www.youtube.com/watch?v=7wUCyjiyXdg",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/7wUCyjiyXdg?rel=0&modestbranding=1",
+          "description": "Active listening fundamentals, attending behaviours, verbal/non-verbal cues, and feedback loops.",
+          "duration": "",
+          "viewingInstructions": "Note three specific attending behaviours and one paraphrasing example you can apply in your transcript rewrite exercise.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "7c95b25a-5428-b443-0574-e8aa66e5f3a4": {
+      "course_slug": "communication-and-public-speaking",
+      "lesson_code": "4.2",
+      "lesson_title": "Speech openings, structure and conclusions",
+      "videos": [
+        {
+          "id": "vid-4bwDr7WVBwo",
+          "provider": "youtube",
+          "videoId": "4bwDr7WVBwo",
+          "role": "primary",
+          "title": "How to Organize a Speech or Presentation",
+          "creator": "Alexander Lyon Communication Coach",
+          "url": "https://www.youtube.com/watch?v=4bwDr7WVBwo",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/4bwDr7WVBwo?rel=0&modestbranding=1",
+          "description": "Speech introduction, preview, 3-point body, signposting/transitions, and memorable conclusion.",
+          "duration": "",
+          "viewingInstructions": "Pay attention to the timing proportions between opening, main body, and conclusion as you draft your 5–7 minute outline.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "87086aaa-7a96-4cbb-a0f2-ae804d03e69e": {
+      "course_slug": "communication-and-public-speaking",
+      "lesson_code": "6.1",
+      "lesson_title": "Ethos, pathos, logos and evidence",
+      "videos": [
+        {
+          "id": "vid-2ey232I5nUk",
+          "provider": "youtube",
+          "videoId": "2ey232I5nUk",
+          "role": "primary",
+          "title": "Ethos Pathos Logos",
+          "creator": "Alexander Lyon Communication Coach",
+          "url": "https://www.youtube.com/watch?v=2ey232I5nUk",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/2ey232I5nUk?rel=0&modestbranding=1",
+          "description": "Balancing credibility (ethos), emotional relevance (pathos), and logical reasoning/evidence (logos).",
+          "duration": "",
+          "viewingInstructions": "Identify one way ethos is built ethically beyond job titles, and one risk of leaning on pathos without logos.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "d41e3746-aadb-b71e-dc07-4b85024ada8b": {
+      "course_slug": "creative-writing-foundations",
+      "lesson_code": "2.1",
+      "lesson_title": "Character goals, motivation and conflict",
+      "videos": [
+        {
+          "id": "vid-fJfE-HMfSkk",
+          "provider": "youtube",
+          "videoId": "fJfE-HMfSkk",
+          "role": "primary",
+          "title": "Lecture #10: Characters Part 2 — Brandon Sanderson on Writing Science Fiction and Fantasy",
+          "creator": "Brandon Sanderson",
+          "url": "https://www.youtube.com/watch?v=fJfE-HMfSkk",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/fJfE-HMfSkk?rel=0&modestbranding=1",
+          "description": "Character development, flaws, limitations, agency, and driving stakes across story arcs.",
+          "duration": "",
+          "viewingInstructions": "Focus on how flaws and constraints generate dramatic decisions rather than relying on external plot twists alone.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "7943bba7-24c6-1824-ae75-4a10e14dbb81": {
+      "course_slug": "creative-writing-foundations",
+      "lesson_code": "2.2",
+      "lesson_title": "Narrative voice and point of view",
+      "videos": [
+        {
+          "id": "vid-zVXFNw-xz3Y",
+          "provider": "youtube",
+          "videoId": "zVXFNw-xz3Y",
+          "role": "primary",
+          "title": "Lecture #4: Viewpoint and Q&A — Brandon Sanderson on Writing Science Fiction and Fantasy",
+          "creator": "Brandon Sanderson",
+          "url": "https://www.youtube.com/watch?v=zVXFNw-xz3Y",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/zVXFNw-xz3Y?rel=0&modestbranding=1",
+          "description": "First person, third-person limited, omniscient viewpoint limits, narrative voice, and character filtering.",
+          "duration": "",
+          "viewingInstructions": "Compare the knowledge boundaries of first person versus third-person limited before completing your dual-POV scene rewrite.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "f7fb0519-806a-97c2-0645-496e78ddb5cc": {
+      "course_slug": "technical-writing-documentation",
+      "lesson_code": "1.1",
+      "lesson_title": "Technical writing genres and use cases",
+      "videos": [
+        {
+          "id": "vid-t4vKPhjcMZg",
+          "provider": "youtube",
+          "videoId": "t4vKPhjcMZg",
+          "role": "primary",
+          "title": "What nobody tells you about documentation",
+          "creator": "PyCon AU",
+          "url": "https://www.youtube.com/watch?v=t4vKPhjcMZg",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/t4vKPhjcMZg?rel=0&modestbranding=1",
+          "description": "The four documentation quadrants (tutorials, how-to guides, reference, explanation) presented by Diátaxis creator Daniele Procida.",
+          "duration": "",
+          "viewingInstructions": "Sketch the 2×2 quadrant matrix as you watch and label where mixed-purpose pages confuse real users.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "050f9dc5-7b20-3249-6973-579ccd2ea20f": {
+      "course_slug": "entrepreneurship-foundations",
+      "lesson_code": "2.2",
+      "lesson_title": "Interviews, observation and evidence quality",
+      "videos": [
+        {
+          "id": "vid-MT4Ig2uqjTc",
+          "provider": "youtube",
+          "videoId": "MT4Ig2uqjTc",
+          "role": "primary",
+          "title": "Eric Migicovsky - How to Talk to Users",
+          "creator": "Y Combinator",
+          "url": "https://www.youtube.com/watch?v=MT4Ig2uqjTc",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/MT4Ig2uqjTc?rel=0&modestbranding=1",
+          "description": "Non-leading customer discovery interviews, past-behaviour questioning, and avoiding premature pitching.",
+          "duration": "",
+          "viewingInstructions": "Write down the five recommended questions about past behaviour and compare them against your draft interview script.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "2aba22b7-c3b3-959f-0d72-32d684fe8c19": {
+      "course_slug": "entrepreneurship-foundations",
+      "lesson_code": "4.1",
+      "lesson_title": "Business model patterns and revenue logic",
+      "videos": [
+        {
+          "id": "vid--xjHVbAl5H8",
+          "provider": "youtube",
+          "videoId": "-xjHVbAl5H8",
+          "role": "primary",
+          "title": "Business Model Canvas Explained: Everything You Need to Know",
+          "creator": "Nick Himo",
+          "url": "https://www.youtube.com/watch?v=-xjHVbAl5H8",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/-xjHVbAl5H8?rel=0&modestbranding=1",
+          "description": "Walkthrough of all nine building blocks of the Business Model Canvas.",
+          "duration": "",
+          "viewingInstructions": "Trace how changes in customer segment immediately cascade into channels, revenue streams, and cost structure.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "ba355674-df85-6102-af29-13a036df805d": {
+      "course_slug": "digital-marketing-foundations",
+      "lesson_code": "3.2",
+      "lesson_title": "On-page SEO and technical discovery basics",
+      "videos": [
+        {
+          "id": "vid-xsVTqzratPs",
+          "provider": "youtube",
+          "videoId": "xsVTqzratPs",
+          "role": "primary",
+          "title": "Complete SEO Course for Beginners: Learn to Rank #1 in Google",
+          "creator": "Ahrefs",
+          "url": "https://www.youtube.com/watch?v=xsVTqzratPs",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/xsVTqzratPs?rel=0&modestbranding=1",
+          "description": "Keyword research, search intent, on-page SEO, internal links, and foundational technical SEO.",
+          "duration": "",
+          "viewingInstructions": "Focus on the search-intent matching and on-page hierarchy sections rather than tool-specific features.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "465e98f7-fb84-9862-702e-584a9e0e4b49": {
+      "course_slug": "digital-marketing-foundations",
+      "lesson_code": "6.1",
+      "lesson_title": "Analytics, attribution and reporting",
+      "videos": [
+        {
+          "id": "vid-mKu6FI53BxE",
+          "provider": "youtube",
+          "videoId": "mKu6FI53BxE",
+          "role": "primary",
+          "title": "Google Analytics 4 tutorial for beginners (2025) || GA4 tutorial for beginners || GA4 course",
+          "creator": "Analytics Mania - Google Analytics & Tag Manager",
+          "url": "https://www.youtube.com/watch?v=mKu6FI53BxE",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/mKu6FI53BxE?rel=0&modestbranding=1",
+          "description": "GA4 event tracking, standard reports, conversion definitions, and campaign attribution caveats.",
+          "duration": "",
+          "viewingInstructions": "Watch the event-to-conversion reporting section and note how attribution settings shift channel totals.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "8d3c9d89-01e9-56d4-792d-c7e46c78d09b": {
+      "course_slug": "graphic-design-foundations",
+      "lesson_code": "1.2",
+      "lesson_title": "Composition, hierarchy and balance",
+      "videos": [
+        {
+          "id": "vid-5yjYe9aDSBM",
+          "provider": "youtube",
+          "videoId": "5yjYe9aDSBM",
+          "role": "primary",
+          "title": "The FULL Guide To Visual Hierarchy (Fix Your Design Balance)",
+          "creator": "Satori Graphics",
+          "url": "https://www.youtube.com/watch?v=5yjYe9aDSBM",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/5yjYe9aDSBM?rel=0&modestbranding=1",
+          "description": "Composition, focal hierarchy, contrast, alignment, scale, and negative space across real layouts.",
+          "duration": "",
+          "viewingInstructions": "Pause at two before/after redesigns and trace the 1st, 2nd, and 3rd focal reads.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "6d2721b2-5692-032b-97f3-9c0ff5adea45": {
+      "course_slug": "graphic-design-foundations",
+      "lesson_code": "2.1",
+      "lesson_title": "Typography, type anatomy and pairing",
+      "videos": [
+        {
+          "id": "vid-_1MIAMxixag",
+          "provider": "youtube",
+          "videoId": "_1MIAMxixag",
+          "role": "primary",
+          "title": "Graphic Design Tutorial: Typography Design & Art Direction pt. 1",
+          "creator": "The Futur Academy",
+          "url": "https://www.youtube.com/watch?v=_1MIAMxixag",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/_1MIAMxixag?rel=0&modestbranding=1",
+          "description": "Typography pairing, scale hierarchy, line length, and art-directing dense text layouts.",
+          "duration": "",
+          "viewingInstructions": "Note how typographic weight, whitespace, and contrast create structure without decorative clutter.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "cb8e28ac-0726-d9df-7835-81b47e500cb3": {
+      "course_slug": "ui-ux-digital-product-design",
+      "lesson_code": "5.1",
+      "lesson_title": "Design systems, components and tokens",
+      "videos": [
+        {
+          "id": "vid-opTANvl9G1g",
+          "provider": "youtube",
+          "videoId": "opTANvl9G1g",
+          "role": "primary",
+          "title": "Build a Design System - Full Course",
+          "creator": "UI Collective",
+          "url": "https://www.youtube.com/watch?v=opTANvl9G1g",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/opTANvl9G1g?rel=0&modestbranding=1",
+          "description": "Design tokens, variables, reusable component variants, states, and structured system setup.",
+          "duration": "",
+          "viewingInstructions": "Study the distinction between primitive palette values and semantic surface/text tokens.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "478526c9-d003-796d-1db7-b659d5aaf45c": {
+      "course_slug": "ui-ux-digital-product-design",
+      "lesson_code": "6.2",
+      "lesson_title": "Usability testing, findings and iteration",
+      "videos": [
+        {
+          "id": "vid-n8MnoJyl3W4",
+          "provider": "youtube",
+          "videoId": "n8MnoJyl3W4",
+          "role": "primary",
+          "title": "Usability Testing 101",
+          "creator": "NNgroup",
+          "url": "https://www.youtube.com/watch?v=n8MnoJyl3W4",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/n8MnoJyl3W4?rel=0&modestbranding=1",
+          "description": "Core usability-testing methodology, moderating neutrally, and observing real task friction.",
+          "duration": "",
+          "viewingInstructions": "Identify why observing silent task completion yields stronger evidence than asking users what they prefer.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        },
+        {
+          "id": "vid-RhgUirqki50",
+          "provider": "youtube",
+          "videoId": "RhgUirqki50",
+          "role": "supplementary",
+          "title": "Usability Testing w. 5 Users: Design Process (video 1 of 3)",
+          "creator": "NNgroup",
+          "url": "https://www.youtube.com/watch?v=RhgUirqki50",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/RhgUirqki50?rel=0&modestbranding=1",
+          "description": "Why iterative small-sample (5-user) formative testing outperforms giant late-stage studies.",
+          "duration": "",
+          "viewingInstructions": "Focus on how iterative rounds catch major usability defects faster than one large study.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "b7f9bc33-52ad-a703-cd11-286c2e5410e7": {
+      "course_slug": "web-development-and-git",
+      "lesson_code": "2.1",
+      "lesson_title": "HTML document structure and semantic elements",
+      "videos": [
+        {
+          "id": "vid-kX3TfdUqpuU",
+          "provider": "youtube",
+          "videoId": "kX3TfdUqpuU",
+          "role": "primary",
+          "title": "Semantic HTML Tags | HTML5 Semantic Elements Tutorial",
+          "creator": "Dave Gray",
+          "url": "https://www.youtube.com/watch?v=kX3TfdUqpuU",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/kX3TfdUqpuU?rel=0&modestbranding=1",
+          "description": "HTML5 semantic landmarks (`header`, `nav`, `main`, `article`, `section`, `aside`, `footer`) and accessibility structure.",
+          "duration": "",
+          "viewingInstructions": "Compare when to use `<article>` versus `<section>` versus a plain layout wrapper.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "0745e27f-a2e8-0381-c788-cc21db1808be": {
+      "course_slug": "web-development-and-git",
+      "lesson_code": "3.2",
+      "lesson_title": "Flexbox, Grid and responsive design",
+      "videos": [
+        {
+          "id": "vid-9zBsdzdE4sM",
+          "provider": "youtube",
+          "videoId": "9zBsdzdE4sM",
+          "role": "primary",
+          "title": "Learn CSS Grid in 20 Minutes",
+          "creator": "Web Dev Simplified",
+          "url": "https://www.youtube.com/watch?v=9zBsdzdE4sM",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/9zBsdzdE4sM?rel=0&modestbranding=1",
+          "description": "CSS Grid tracks, areas, `fr`, `minmax()`, spacing, and responsive container/item properties.",
+          "duration": "",
+          "viewingInstructions": "Follow the `grid-template-columns` and `gap` examples before adding your Flexbox header bar.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        },
+        {
+          "id": "vid-jV8B24rSN5o",
+          "provider": "youtube",
+          "videoId": "jV8B24rSN5o",
+          "role": "supplementary",
+          "title": "CSS Grid Layout Crash Course",
+          "creator": "Traversy Media",
+          "url": "https://www.youtube.com/watch?v=jV8B24rSN5o",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/jV8B24rSN5o?rel=0&modestbranding=1",
+          "description": "Project-style CSS Grid layout walkthrough with responsive breakpoints.",
+          "duration": "",
+          "viewingInstructions": "Use the responsive breakpoint section to check how tracks collapse cleanly on mobile screens.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "6b9eeeaa-22c0-5a1d-8afa-5f7fb0cc9163": {
+      "course_slug": "web-development-and-git",
+      "lesson_code": "5.1",
+      "lesson_title": "Git repositories, commits and branching",
+      "videos": [
+        {
+          "id": "vid-e2IbNHi4uCI",
+          "provider": "youtube",
+          "videoId": "e2IbNHi4uCI",
+          "role": "primary",
+          "title": "Git Branches Tutorial",
+          "creator": "freeCodeCamp.org",
+          "url": "https://www.youtube.com/watch?v=e2IbNHi4uCI",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/e2IbNHi4uCI?rel=0&modestbranding=1",
+          "description": "Creating, switching, merging, tracking, and deleting Git branches safely.",
+          "duration": "",
+          "viewingInstructions": "Trace fast-forward versus merge commits closely during the branch-merge demo.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "3cbdb49a-5f1c-6b4a-e713-7eca574dffae": {
+      "course_slug": "data-analysis-ai-machine-learning",
+      "lesson_code": "3.2",
+      "lesson_title": "Relational concepts, SQL and reproducible queries",
+      "videos": [
+        {
+          "id": "vid-OT1RErkfLNQ",
+          "provider": "youtube",
+          "videoId": "OT1RErkfLNQ",
+          "role": "primary",
+          "title": "Learn SQL Beginner to Advanced in Under 4 Hours",
+          "creator": "Alex The Analyst",
+          "url": "https://www.youtube.com/watch?v=OT1RErkfLNQ",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/OT1RErkfLNQ?rel=0&modestbranding=1",
+          "description": "SELECT, WHERE, GROUP BY, joins, CTEs, and analytical SQL query patterns.",
+          "duration": "",
+          "viewingInstructions": "Focus on `SELECT/WHERE/GROUP BY`, `INNER` vs `LEFT JOIN`, and CTE sections relevant to your SQL pack assignment.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        },
+        {
+          "id": "vid-HXV3zeQKqGY",
+          "provider": "youtube",
+          "videoId": "HXV3zeQKqGY",
+          "role": "supplementary",
+          "title": "SQL Tutorial - Full Database Course for Beginners",
+          "creator": "freeCodeCamp.org",
+          "url": "https://www.youtube.com/watch?v=HXV3zeQKqGY",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/HXV3zeQKqGY?rel=0&modestbranding=1",
+          "description": "Relational database schema concepts, keys, foreign keys, aggregations, and nested queries.",
+          "duration": "",
+          "viewingInstructions": "Review the primary/foreign key schema chapters if relational modelling feels unfamiliar.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "370c291b-b9e2-6cb8-44a7-09efffb64add": {
+      "course_slug": "cv-interviews-and-portfolio",
+      "lesson_code": "5.1",
+      "lesson_title": "Interview formats and STAR evidence",
+      "videos": [
+        {
+          "id": "vid-PuZw3PEECIU",
+          "provider": "youtube",
+          "videoId": "PuZw3PEECIU",
+          "role": "primary",
+          "title": "How to Ace Interviews Using the STAR Technique | Indeed",
+          "creator": "Indeed",
+          "url": "https://www.youtube.com/watch?v=PuZw3PEECIU",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/PuZw3PEECIU?rel=0&modestbranding=1",
+          "description": "Structuring concise, specific behavioural answers using Situation, Task, Action, and Result.",
+          "duration": "",
+          "viewingInstructions": "Notice the proportion of time devoted to personal Action and concrete Result when building your 5-story bank.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    },
+    "1a7c909c-0cd4-d7a4-739f-c75d3c3aa2d7": {
+      "course_slug": "freelancing-clients-and-personal-finance",
+      "lesson_code": "3.2",
+      "lesson_title": "Pricing, estimates and negotiation",
+      "videos": [
+        {
+          "id": "vid-ivKnj9ffcmE",
+          "provider": "youtube",
+          "videoId": "ivKnj9ffcmE",
+          "role": "primary",
+          "title": "How To Charge For Design—Value Based Pricing",
+          "creator": "The Futur",
+          "url": "https://www.youtube.com/watch?v=ivKnj9ffcmE",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/ivKnj9ffcmE?rel=0&modestbranding=1",
+          "description": "Client discovery conversations, moving beyond hourly traps, and framing value-based pricing.",
+          "duration": "",
+          "viewingInstructions": "Adapt the discovery questions beyond design to your own freelance discipline while keeping your sustainable rate floor in mind.",
+          "transcript": "",
+          "embedRestricted": false,
+          "dateChecked": "2026-12-21"
+        }
+      ]
+    }
+  }
+}
