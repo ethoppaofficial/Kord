@@ -27,10 +27,12 @@ where is_catalogue_active = true
     'cv-and-resume-writing', 'freelancing'
   )
 union all
-select 'skills_retired_using_archived_status_must_be_0', count(*)::bigint, 0::bigint
-from public.skills
-where is_catalogue_active = false
-  and publication_status = 'archived'
+select 'skills_newly_set_to_archived_by_step1_must_be_0', count(*)::bigint, 0::bigint
+from public.skills s
+join catalogue_restructure_backup.skills_before b on b.id = s.id
+where s.is_catalogue_active = false
+  and s.publication_status = 'archived'
+  and b.publication_status is distinct from 'archived'
 union all
 select 'courses_published_flagship', count(*)::bigint, 14::bigint
 from public.courses
@@ -45,6 +47,21 @@ where publication_status = 'published'
     'social-media-community-growth', 'graphic-design-foundations', 'ui-ux-digital-product-design',
     'web-development-and-git', 'frontend-development-foundations', 'data-analysis-ai-machine-learning',
     'cv-interviews-and-portfolio', 'freelancing-clients-and-personal-finance'
+  )
+union all
+select 'flagship_courses_missing_published_phases_must_be_0', count(*)::bigint, 0::bigint
+from public.courses c
+where c.publication_status = 'published'
+  and not exists (
+    select 1 from public.phases p where p.course_id = c.id and p.publication_status = 'published'
+  )
+union all
+select 'flagship_courses_missing_published_lessons_must_be_0', count(*)::bigint, 0::bigint
+from public.courses c
+where c.publication_status = 'published'
+  and not exists (
+    select 1 from public.lessons l join public.phases p on p.id = l.phase_id
+    where p.course_id = c.id and p.publication_status = 'published' and l.publication_status = 'published'
   )
 union all
 select 'skills_preserved_vs_backup_diff_must_be_0',

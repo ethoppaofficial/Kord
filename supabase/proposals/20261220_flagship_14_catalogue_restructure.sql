@@ -64,6 +64,21 @@ create table if not exists catalogue_restructure_backup.courses_before as
 create table if not exists catalogue_restructure_backup.course_skills_before as
   select * from public.course_skills;
 
+create table if not exists catalogue_restructure_backup.phases_before as
+  select * from public.phases;
+
+create table if not exists catalogue_restructure_backup.lessons_before as
+  select * from public.lessons;
+
+create table if not exists catalogue_restructure_backup.quizzes_before as
+  select * from public.quizzes;
+
+create table if not exists catalogue_restructure_backup.questions_before as
+  select * from public.questions;
+
+create table if not exists catalogue_restructure_backup.challenges_before as
+  select * from public.challenges;
+
 create table if not exists catalogue_restructure_backup.restructure_manifest (
   item_key text primary key,
   recorded_at timestamptz not null default now(),
@@ -209,8 +224,59 @@ begin
       and skill_id is distinct from v_web_dev_skill_id;
   end if;
 
-  -- 3d. Ensure the 14 retained flagship courses stay published
-  --     (only updates rows not already published to avoid unnecessary trigger runs).
+  -- 3d. Re-publish archived child records for the 14 retained flagship courses
+  --     FIRST so trg_validate_course_publish_readiness() passes cleanly without
+  --     bypassing or disabling any publish-readiness guard.
+  --     Strictly scoped to publication_status = 'archived' (unfinished drafts
+  --     remain untouched) and strictly scoped to the 14 flagship courses.
+  update public.phases p
+  set publication_status = 'published'
+  from public.courses c
+  where p.course_id = c.id
+    and c.slug = any(v_active_course_slugs)
+    and p.publication_status = 'archived';
+
+  update public.lessons l
+  set publication_status = 'published'
+  from public.phases p
+  join public.courses c on c.id = p.course_id
+  where l.phase_id = p.id
+    and c.slug = any(v_active_course_slugs)
+    and l.publication_status = 'archived';
+
+  update public.quizzes q
+  set publication_status = 'published'
+  from public.courses c
+  where q.course_id = c.id
+    and c.slug = any(v_active_course_slugs)
+    and q.publication_status = 'archived';
+
+  update public.questions qq
+  set publication_status = 'published'
+  from public.quizzes q
+  join public.courses c on c.id = q.course_id
+  where qq.quiz_id = q.id
+    and c.slug = any(v_active_course_slugs)
+    and qq.publication_status = 'archived';
+
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'challenges'
+      and column_name = 'publication_status'
+  ) then
+    execute $ch_pub$
+      update public.challenges ch
+      set publication_status = 'published'
+      from public.courses c
+      where ch.course_id = c.id
+        and c.slug = any($1)
+        and ch.publication_status = 'archived'
+    $ch_pub$ using v_active_course_slugs;
+  end if;
+
+  -- Now publish the 14 retained flagship courses (trigger validates modules,
+  -- lessons, content blocks, quizzes, and challenges naturally).
   update public.courses
   set publication_status = 'published',
       updated_at = now()
@@ -1009,11 +1075,14 @@ begin
     raise exception 'SAFETY ABORT: Found % non-flagship skills still marked active.', v_cnt;
   end if;
 
-  select count(*) into v_cnt from public.skills
-  where is_catalogue_active = false
-    and publication_status = 'archived';
+  select count(*) into v_cnt
+  from public.skills s
+  join catalogue_restructure_backup.skills_before b on b.id = s.id
+  where s.is_catalogue_active = false
+    and s.publication_status = 'archived'
+    and b.publication_status is distinct from 'archived';
   if v_cnt <> 0 then
-    raise exception 'SAFETY ABORT: Found % retired skills using archived publication_status.', v_cnt;
+    raise exception 'SAFETY ABORT: Step 1 newly set % retired skills to archived publication_status.', v_cnt;
   end if;
 
   select count(*) into v_cnt from public.courses

@@ -38,6 +38,54 @@ from catalogue_restructure_backup.course_skills_before b
 where cs.course_id = b.course_id
   and cs.skill_id = b.skill_id;
 
+-- 3b. Restore child publication_status on phases, lessons, quizzes, questions, challenges
+do $$
+begin
+  if exists (select 1 from information_schema.tables where table_schema = 'catalogue_restructure_backup' and table_name = 'phases_before') then
+    update public.phases p
+    set publication_status = b.publication_status
+    from catalogue_restructure_backup.phases_before b
+    where p.id = b.id
+      and p.publication_status is distinct from b.publication_status;
+  end if;
+
+  if exists (select 1 from information_schema.tables where table_schema = 'catalogue_restructure_backup' and table_name = 'lessons_before') then
+    update public.lessons l
+    set publication_status = b.publication_status
+    from catalogue_restructure_backup.lessons_before b
+    where l.id = b.id
+      and l.publication_status is distinct from b.publication_status;
+  end if;
+
+  if exists (select 1 from information_schema.tables where table_schema = 'catalogue_restructure_backup' and table_name = 'quizzes_before') then
+    update public.quizzes q
+    set publication_status = b.publication_status
+    from catalogue_restructure_backup.quizzes_before b
+    where q.id = b.id
+      and q.publication_status is distinct from b.publication_status;
+  end if;
+
+  if exists (select 1 from information_schema.tables where table_schema = 'catalogue_restructure_backup' and table_name = 'questions_before') then
+    update public.questions qq
+    set publication_status = b.publication_status
+    from catalogue_restructure_backup.questions_before b
+    where qq.id = b.id
+      and qq.publication_status is distinct from b.publication_status;
+  end if;
+
+  if exists (select 1 from information_schema.tables where table_schema = 'catalogue_restructure_backup' and table_name = 'challenges_before')
+     and exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'challenges' and column_name = 'publication_status')
+     and exists (select 1 from information_schema.columns where table_schema = 'catalogue_restructure_backup' and table_name = 'challenges_before' and column_name = 'publication_status') then
+    execute $ch_rb$
+      update public.challenges ch
+      set publication_status = b.publication_status
+      from catalogue_restructure_backup.challenges_before b
+      where ch.id = b.id
+        and ch.publication_status is distinct from b.publication_status
+    $ch_rb$;
+  end if;
+end $$;
+
 -- Restore only if web-development was newly added to frontend-development-foundations
 -- by marking it secondary instead of deleting (safe, zero deletes).
 update public.course_skills cs

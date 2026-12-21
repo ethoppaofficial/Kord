@@ -534,3 +534,81 @@ test('Option A orphan cleanup aborts and rolls back when a cross-course/phase FK
   assert.deepEqual(counts, { skills: 99, courses: 63 });
 });
 
+test('Step 1 re-publishes archived 14 flagship courses and children cleanly under 000017 publish-readiness trigger and rolls back cleanly', async () => {
+  const POST_VERIFY_SQL = fs.readFileSync(
+    path.resolve('supabase/proposals/post_verify_20261220_flagship_14_catalogue_restructure.sql'),
+    'utf8'
+  );
+
+  const db = await createSupabasePglite();
+  await applyMigrationsUpTo(db, '20261207000017_curriculum_reset_archive.sql');
+
+  // Confirm live-matching archived baseline before Step 1
+  const pre = (
+    await db.query(`
+      select
+        (select count(*)::int from public.skills where publication_status = 'published') as pub_skills,
+        (select count(*)::int from public.courses where publication_status = 'published') as pub_courses,
+        (select count(*)::int from public.phases where publication_status = 'published') as pub_phases,
+        (select count(*)::int from public.lessons where publication_status = 'published') as pub_lessons
+    `)
+  ).rows[0];
+  assert.deepEqual(pre, { pub_skills: 0, pub_courses: 0, pub_phases: 0, pub_lessons: 0 });
+
+  // Apply Step 1 (must succeed through trg_validate_course_publish_readiness WITHOUT disabling it!)
+  await db.exec(PROPOSAL_SQL);
+
+  // Post-verify read-only SQL passes every invariant
+  const postVerifyResults = await db.exec(POST_VERIFY_SQL);
+  for (const row of postVerifyResults[0].rows) {
+    assert.equal(
+      Number(row.actual_value),
+      Number(row.expected_value),
+      `post_verify check failed on archived 000017 baseline: ${row.check_name}`
+    );
+  }
+
+  const post = (
+    await db.query(`
+      select
+        (select count(*)::int from public.skills where is_catalogue_active = true and publication_status = 'published') as active_skills,
+        (select count(*)::int from public.skills where is_catalogue_active = false) as retired_skills,
+        (select count(*)::int from public.courses where publication_status = 'published') as pub_courses,
+        (select count(*)::int from public.courses where publication_status = 'archived') as arch_courses,
+        (select count(*)::int from public.phases where publication_status = 'published') as pub_phases,
+        (select count(*)::int from public.lessons where publication_status = 'published') as pub_lessons,
+        (select count(*)::int from public.quizzes where publication_status = 'published') as pub_quizzes,
+        (select count(*)::int from public.challenges where publication_status = 'published') as pub_challenges
+    `)
+  ).rows[0];
+  assert.deepEqual(post, {
+    active_skills: 14,
+    retired_skills: 85,
+    pub_courses: 14,
+    arch_courses: 49,
+    pub_phases: 92,
+    pub_lessons: 184,
+    pub_quizzes: 29,
+    pub_challenges: 14,
+  });
+
+  // Anon sees ONLY 14 flagship skills, 14 flagship courses, 92 phases, 184 lessons
+  await asActor(db, { role: 'anon' }, async (tx) => {
+    assert.equal((await tx.query(`select count(*)::int as c from public.skills`)).rows[0].c, 14);
+    assert.equal((await tx.query(`select count(*)::int as c from public.courses`)).rows[0].c, 14);
+    assert.equal((await tx.query(`select count(*)::int as c from public.phases`)).rows[0].c, 92);
+    assert.equal((await tx.query(`select count(*)::int as c from public.lessons`)).rows[0].c, 184);
+  });
+
+  // Rollback restores all 63 courses, phases, lessons, quizzes, challenges back to archived
+  await db.exec(ROLLBACK_SQL);
+  const rolledBack = (
+    await db.query(`
+      select
+        (select count(*)::int from public.courses where publication_status = 'published') as pub_courses,
+        (select count(*)::int from public.phases where publication_status = 'published') as pub_phases,
+        (select count(*)::int from public.lessons where publication_status = 'published') as pub_lessons
+    `)
+  ).rows[0];
+  assert.deepEqual(rolledBack, { pub_courses: 0, pub_phases: 0, pub_lessons: 0 });
+});
