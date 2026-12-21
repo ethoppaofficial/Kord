@@ -213,10 +213,7 @@ export async function renderExplorePage({ session, supabaseClient }) {
         getCourseCategory(course)?.id === category.id && courseMatchesFilters(course)
       );
 
-      const withCourses = categorySkills.filter((skill) => (coursesBySkill.get(skill.id) || []).length > 0);
-      const withoutCourses = categorySkills.filter((skill) => (coursesBySkill.get(skill.id) || []).length === 0);
-
-      if (categoryCourses.length === 0 && withCourses.length === 0 && withoutCourses.length === 0) return '';
+      if (categoryCourses.length === 0 && categorySkills.length === 0) return '';
 
       return `
         <section class="card" style="padding:18px; margin-bottom:24px;">
@@ -231,30 +228,17 @@ export async function renderExplorePage({ session, supabaseClient }) {
           </header>
 
           ${categoryCourses.length > 0 ? `
-            <section style="margin-bottom:28px;">
-              <h3 style="font-size:15px; margin:0 0 12px;">Published Courses (${categoryCourses.length})</h3>
-              <div class="course-catalog-grid">
-                ${categoryCourses.map((course, index) => renderCourseCard(course, {
-                  index,
-                  progress: courseProgressById[course.id],
-                  enrollment: enrollmentByCourseId.get(course.id) || null,
-                })).join('')}
-              </div>
-            </section>
+            <div class="course-catalog-grid" style="${categorySkills.length > 0 ? 'margin-bottom:20px;' : ''}">
+              ${categoryCourses.map((course, index) => renderCourseCard(course, {
+                index,
+                progress: courseProgressById[course.id],
+                enrollment: enrollmentByCourseId.get(course.id) || null,
+              })).join('')}
+            </div>
           ` : ''}
 
-          ${withCourses.length > 0 ? `
-            <section style="margin-bottom:${withoutCourses.length > 0 ? '28px' : '0'};">
-              <h3 style="font-size:15px; margin:0 0 12px;">Competencies with Published Courses (${withCourses.length})</h3>
-              <div class="lab-grid-3">${withCourses.map((skill, index) => buildSkillCard(skill, index)).join('')}</div>
-            </section>
-          ` : ''}
-
-          ${withoutCourses.length > 0 ? `
-            <section>
-              <h3 style="font-size:15px; margin:0 0 12px;">Competencies Awaiting Dedicated Courses (${withoutCourses.length})</h3>
-              <div class="lab-grid-3">${withoutCourses.map((skill, index) => buildSkillCard(skill, index + withCourses.length)).join('')}</div>
-            </section>
+          ${categorySkills.length > 0 ? `
+            <div class="lab-grid-3">${categorySkills.map((skill, index) => buildSkillCard(skill, index)).join('')}</div>
           ` : ''}
         </section>
       `;
