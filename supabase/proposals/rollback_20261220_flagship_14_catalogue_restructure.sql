@@ -89,6 +89,74 @@ create policy "catalog_read_lessons" on public.lessons
     )
   );
 
+drop policy if exists "catalog_read_quizzes" on public.quizzes;
+create policy "catalog_read_quizzes" on public.quizzes
+  for select to authenticated
+  using (
+    public.is_admin()
+    or (
+      publication_status = 'published'
+      and (
+        (
+          course_id is null
+          and exists (
+            select 1 from public.skills s
+            where s.id = quizzes.skill_id and s.publication_status = 'published'
+          )
+        )
+        or (
+          course_id is not null
+          and exists (
+            select 1 from public.courses c
+            where c.id = quizzes.course_id and c.publication_status = 'published'
+          )
+          and (
+            phase_id is null
+            or exists (
+              select 1 from public.phases p
+              where p.id = quizzes.phase_id and p.publication_status = 'published'
+            )
+          )
+          and (
+            lesson_id is null
+            or exists (
+              select 1 from public.lessons l
+              where l.id = quizzes.lesson_id and l.publication_status = 'published'
+            )
+          )
+        )
+      )
+    )
+  );
+
+drop policy if exists "catalog_read_challenges" on public.challenges;
+create policy "catalog_read_challenges" on public.challenges
+  for select to authenticated
+  using (
+    public.is_admin()
+    or (
+      course_id is null
+      and exists (
+        select 1 from public.skills s
+        where s.id = challenges.skill_id and s.publication_status = 'published'
+      )
+    )
+    or (
+      course_id is not null
+      and exists (
+        select 1 from public.courses c
+        where c.id = challenges.course_id and c.publication_status = 'published'
+      )
+      and (
+        phase_id is null
+        or exists (
+          select 1 from public.phases p
+          where p.id = challenges.phase_id and p.publication_status = 'published'
+        )
+      )
+    )
+  );
+
 -- 5. Restore 000015 declare_user_skill()
 create or replace function public.declare_user_skill(p_skill_id uuid)
 returns public.user_skills
@@ -121,3 +189,4 @@ revoke all on function public.declare_user_skill(uuid) from public, anon;
 grant execute on function public.declare_user_skill(uuid) to authenticated;
 
 commit;
+

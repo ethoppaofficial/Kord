@@ -128,6 +128,24 @@ test('Proposal applies cleanly on 000015 baseline (exact live target), stays ide
   await db.exec(PROPOSAL_SQL);
   await db.exec(PROPOSAL_SQL);
 
+  // Run standalone Step 1 post-flight verification SQL and assert every check matches expected_value
+  const POST_VERIFY_SQL = fs.readFileSync(
+    path.resolve('supabase/proposals/post_verify_20261220_flagship_14_catalogue_restructure.sql'),
+    'utf8'
+  );
+  const postVerifyResults = await db.exec(POST_VERIFY_SQL);
+  for (const row of postVerifyResults[0].rows) {
+    assert.equal(
+      Number(row.actual_value),
+      Number(row.expected_value),
+      `post_verify check failed: ${row.check_name}`
+    );
+  }
+  assert.equal(postVerifyResults[1].rows.length, 14);
+  assert.equal(postVerifyResults[2].rows.length, 14);
+  assert.equal(postVerifyResults[3].rows[0].publication_status, 'archived');
+  assert.equal(postVerifyResults[4].rows.length, 1);
+
   // 1. Exactly 7 categories retained
   const cats = (await db.query(`select count(*)::int as c from public.categories`)).rows[0].c;
   assert.equal(cats, 7);

@@ -967,4 +967,87 @@ $$;
 revoke all on function public.get_dashboard() from public, anon;
 grant execute on function public.get_dashboard() to authenticated;
 
+-- -----------------------------------------------------------------------------
+-- 7. Post-migration hard assertions (auto-rollback on any invariant violation)
+-- -----------------------------------------------------------------------------
+do $$
+declare
+  v_flagship_skill_slugs constant text[] := array[
+    'active-listening', 'public-speaking', 'creative-writing', 'technical-writing',
+    'entrepreneurship', 'business-planning', 'digital-marketing-fundamentals', 'social-media-management',
+    'graphic-design', 'ui-ux-design', 'web-development', 'data-analysis',
+    'cv-and-resume-writing', 'freelancing'
+  ];
+  v_active_course_slugs constant text[] := array[
+    'communication-and-public-speaking', 'creative-writing-foundations', 'technical-writing-documentation',
+    'entrepreneurship-foundations', 'business-planning-operating-models', 'digital-marketing-foundations',
+    'social-media-community-growth', 'graphic-design-foundations', 'ui-ux-digital-product-design',
+    'web-development-and-git', 'frontend-development-foundations', 'data-analysis-ai-machine-learning',
+    'cv-interviews-and-portfolio', 'freelancing-clients-and-personal-finance'
+  ];
+  v_cnt integer;
+  v_fe_owner_slug text;
+begin
+  select count(*) into v_cnt from public.categories;
+  if v_cnt <> 7 then
+    raise exception 'SAFETY ABORT: Expected 7 categories, found %.', v_cnt;
+  end if;
+
+  select count(*) into v_cnt from public.skills
+  where slug = any(v_flagship_skill_slugs)
+    and is_catalogue_active = true
+    and retired_at is null
+    and publication_status = 'published';
+  if v_cnt <> 14 then
+    raise exception 'SAFETY ABORT: Expected 14 active published flagship skills, found %.', v_cnt;
+  end if;
+
+  select count(*) into v_cnt from public.skills
+  where is_catalogue_active = true
+    and not (slug = any(v_flagship_skill_slugs));
+  if v_cnt <> 0 then
+    raise exception 'SAFETY ABORT: Found % non-flagship skills still marked active.', v_cnt;
+  end if;
+
+  select count(*) into v_cnt from public.skills
+  where is_catalogue_active = false
+    and publication_status = 'archived';
+  if v_cnt <> 0 then
+    raise exception 'SAFETY ABORT: Found % retired skills using archived publication_status.', v_cnt;
+  end if;
+
+  select count(*) into v_cnt from public.courses
+  where slug = any(v_active_course_slugs)
+    and publication_status = 'published';
+  if v_cnt <> 14 then
+    raise exception 'SAFETY ABORT: Expected 14 published flagship courses, found %.', v_cnt;
+  end if;
+
+  select count(*) into v_cnt from public.courses
+  where publication_status = 'published'
+    and not (slug = any(v_active_course_slugs));
+  if v_cnt <> 0 then
+    raise exception 'SAFETY ABORT: Found % non-flagship courses still published.', v_cnt;
+  end if;
+
+  select s.slug into v_fe_owner_slug
+  from public.courses c
+  join public.skills s on s.id = c.skill_id
+  where c.slug = 'frontend-development-foundations';
+  if v_fe_owner_slug is distinct from 'web-development' then
+    raise exception 'SAFETY ABORT: frontend-development-foundations owner is %, expected web-development.', v_fe_owner_slug;
+  end if;
+
+  select count(*) into v_cnt from public.skills;
+  if v_cnt < (select count(*) from catalogue_restructure_backup.skills_before) then
+    raise exception 'SAFETY ABORT: public.skills lost rows during non-destructive Step 1.';
+  end if;
+
+  select count(*) into v_cnt from public.courses;
+  if v_cnt < (select count(*) from catalogue_restructure_backup.courses_before) then
+    raise exception 'SAFETY ABORT: public.courses lost rows during non-destructive Step 1.';
+  end if;
+end $$;
+
 commit;
+
