@@ -88,7 +88,7 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
           <h1 class="page-title">My Learning &amp; Skill Progression</h1>
           <p class="page-subtitle">Track individual course progress, practical activity completion, and how approved capstones elevate your skills to Verified.</p>
         </div>
-        <a href="/explore" data-link class="btn btn-primary btn-sm">Explore courses</a>
+        <a href="/explore" data-link class="btn btn-primary btn-sm">Explore skills</a>
       </div>
 
       <section class="card" style="margin-bottom:24px;">
@@ -126,7 +126,7 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
                       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
                         <div>
                           <div class="meta-line" style="margin-bottom:2px;">
-                            <span>${escapeHtml(skill?.title || 'Skill Pathway')}</span>
+                            <span>${skill?.slug ? `<a href="/skills/${escapeHtml(skill.slug)}" data-link style="color:var(--color-text-secondary); font-weight:600;">${escapeHtml(skill.title)}</a>` : escapeHtml(skill?.title || 'Skill Pathway')}</span>
                             <span class="meta-sep" aria-hidden="true">·</span>
                             <span>${escapeHtml(course.difficulty)}</span>
                             <span class="meta-sep" aria-hidden="true">·</span>
@@ -163,7 +163,7 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
             : renderEmptyState({
                 title: 'No courses enrolled yet',
                 message: 'Browse skills in Explore and enroll in individual courses to start building verified mastery.',
-                actionHtml: `<a href="/explore" data-link class="btn btn-primary btn-sm">Browse skills &amp; courses</a>`,
+                actionHtml: `<a href="/explore" data-link class="btn btn-primary btn-sm">Browse skills</a>`,
               })
         }
       </section>

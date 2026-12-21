@@ -18,7 +18,7 @@ import { getUserSkills } from '../../lib/repositories/skillsRepository.js';
 import { SKILL_LEVELS } from '../../lib/constants.js';
 import { computeCourseProgress, computeOverallSkillCourseProgress } from '../../lib/progressionEngine.js';
 import { escapeHtml } from '../../lib/formatters.js';
-import { renderSkillCard, renderCourseCard, renderEmptyState } from '../../components/Common.js';
+import { renderSkillCard, renderEmptyState } from '../../components/Common.js';
 
 /**
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
@@ -92,7 +92,6 @@ export async function renderExplorePage({ session, supabaseClient }) {
     });
   });
 
-  const skillById = new Map(skills.map((skill) => [skill.id, skill]));
   const categoryById = new Map(categories.map((category) => [String(category.id), category]));
   const categoryBySlug = new Map(categories.map((category) => [String(category.slug || '').toLowerCase(), category]));
   const categoryByName = new Map(categories.map((category) => [String(category.name || '').toLowerCase(), category]));
@@ -110,12 +109,6 @@ export async function renderExplorePage({ session, supabaseClient }) {
     }
 
     return null;
-  }
-
-  /** @param {import('../../types/kord.d.ts').Course | null | undefined} course */
-  function getCourseCategory(course) {
-    const primarySkill = course?.skillId ? skillById.get(course.skillId) : undefined;
-    return getSkillCategory(primarySkill);
   }
 
   function applyFilters() {
@@ -147,41 +140,6 @@ export async function renderExplorePage({ session, supabaseClient }) {
   function renderCards(filtered) {
     const q = filterState.search.trim().toLowerCase();
 
-    /** @param {import('../../types/kord.d.ts').Course} course */
-    const courseMatchesFilters = (course) => {
-      if (filterState.courseFilter === 'no_courses') return false;
-
-      const primarySkill = skillById.get(course.skillId);
-      const courseCategory = getSkillCategory(primarySkill);
-
-      if (filterState.category !== 'All' && (!courseCategory || courseCategory.id !== filterState.category)) return false;
-      if (filterState.level !== 'All' && primarySkill?.level !== filterState.level) return false;
-
-      if (q) {
-        const linkedSkills = [course.skillId, ...(course.associatedSkillIds || [])]
-          .filter(Boolean)
-          .map((skillId) => skillById.get(skillId))
-          .filter(
-            /**
-             * @param {import('../../types/kord.d.ts').Skill | undefined} sk
-             * @returns {sk is import('../../types/kord.d.ts').Skill}
-             */
-            (sk) => Boolean(sk)
-          );
-        const searchable = [
-          course.title,
-          course.description,
-          courseCategory?.name,
-          courseCategory?.description,
-          primarySkill?.title,
-          ...linkedSkills.map((skill) => `${skill.title || ''} ${skill.summary || ''} ${skill.category || ''}`),
-        ].join(' ').toLowerCase();
-        if (!searchable.includes(q)) return false;
-      }
-
-      return true;
-    };
-
     const categoryList = filterState.category === 'All'
       ? categories.slice().sort((a, b) => (a.position || 0) - (b.position || 0))
       : categories.filter((category) => category.id === filterState.category);
@@ -198,22 +156,25 @@ export async function renderExplorePage({ session, supabaseClient }) {
       });
       const us = userSkillById.get(skill.id);
 
+      const matchedCourseTitles = q
+        ? skillCourses
+            .filter((course) => `${course.title || ''} ${course.description || ''}`.toLowerCase().includes(q))
+            .map((course) => course.title)
+        : [];
+
       return renderSkillCard(skill, {
         index,
         completedCoursesCount: overall.completedCoursesCount,
         totalCoursesCount: skillCourses.length,
         averageCoursePct: overall.averagePercent,
         userLevel: us?.level || null,
+        matchedCourseTitles,
       });
     };
 
     const sections = categoryList.map((category) => {
       const categorySkills = filtered.filter((skill) => getSkillCategory(skill)?.id === category.id);
-      const categoryCourses = allCourses.filter((course) =>
-        getCourseCategory(course)?.id === category.id && courseMatchesFilters(course)
-      );
-
-      if (categoryCourses.length === 0 && categorySkills.length === 0) return '';
+      if (categorySkills.length === 0) return '';
 
       return `
         <section class="card" style="padding:18px; margin-bottom:24px;">
@@ -223,39 +184,27 @@ export async function renderExplorePage({ session, supabaseClient }) {
               ${category.description ? `<p style="font-size:13px; color:var(--color-text-muted); margin:0;">${escapeHtml(category.description)}</p>` : ''}
             </div>
             <span class="mono-num" style="font-size:12px; color:var(--color-text-muted);">
-              ${categoryCourses.length} ${categoryCourses.length === 1 ? 'course' : 'courses'} · ${categorySkills.length} competencies
+              ${categorySkills.length} ${categorySkills.length === 1 ? 'skill' : 'skills'}
             </span>
           </header>
 
-          ${categoryCourses.length > 0 ? `
-            <div class="course-catalog-grid" style="${categorySkills.length > 0 ? 'margin-bottom:20px;' : ''}">
-              ${categoryCourses.map((course, index) => renderCourseCard(course, {
-                index,
-                progress: courseProgressById[course.id],
-                enrollment: enrollmentByCourseId.get(course.id) || null,
-              })).join('')}
-            </div>
-          ` : ''}
-
-          ${categorySkills.length > 0 ? `
-            <div class="lab-grid-3">${categorySkills.map((skill, index) => buildSkillCard(skill, index)).join('')}</div>
-          ` : ''}
+          <div class="lab-grid-3">${categorySkills.map((skill, index) => buildSkillCard(skill, index)).join('')}</div>
         </section>
       `;
     }).join('');
 
     if (sections.trim()) return sections;
 
-    if (skills.length === 0 && allCourses.length === 0) {
+    if (skills.length === 0) {
       return renderEmptyState({
         title: 'New curriculum in preparation',
-        message: 'No active skills or courses are published yet while the updated curriculum is prepared.',
+        message: 'No active skills are published yet while the updated curriculum is prepared.',
         actionHtml: `<a href="/dashboard" data-link class="btn btn-secondary btn-sm">Return to dashboard</a>`,
       });
     }
 
     return renderEmptyState({
-      title: 'No matching courses or competencies',
+      title: 'No matching skills',
       message: 'Try clearing your search term or adjusting the category, level, and course availability filters.',
       actionHtml: `<button type="button" class="btn btn-secondary btn-sm" id="reset-explore-filters">Clear filters</button>`,
     });
@@ -267,15 +216,12 @@ export async function renderExplorePage({ session, supabaseClient }) {
     html: `
       <div class="page-header">
         <div>
-          <h1 class="page-title">Explore Skills &amp; Courses</h1>
-          <p class="page-subtitle">Browse ${allCourses.length} published ${allCourses.length === 1 ? 'course' : 'courses'} and ${skills.length} competencies across ${categories.length} categories.</p>
+          <h1 class="page-title">Explore Skills</h1>
+          <p class="page-subtitle">Browse ${skills.length} ${skills.length === 1 ? 'skill' : 'skills'} across ${categories.length} ${categories.length === 1 ? 'category' : 'categories'}. Select any skill to explore its courses, modules, and lessons.</p>
         </div>
         <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
           <span class="mono-num" id="explore-count" style="font-size:13px; color:var(--color-text-muted);">
-            ${initialFiltered.length} of ${skills.length} competencies
-          </span>
-          <span class="mono-num" style="font-size:12px; color:var(--color-text-muted);">
-            ${allCourses.length} published ${allCourses.length === 1 ? 'course' : 'courses'}
+            ${initialFiltered.length} of ${skills.length} ${skills.length === 1 ? 'skill' : 'skills'}
           </span>
         </div>
       </div>
@@ -283,8 +229,8 @@ export async function renderExplorePage({ session, supabaseClient }) {
       <div class="card" style="padding:16px; margin-bottom:22px; display:flex; flex-direction:column; gap:12px;">
         <div class="filter-bar" style="margin-bottom:0;">
           <div style="flex:1.4; min-width:220px;">
-            <label class="sr-only" for="explore-search">Search courses and skills</label>
-            <input class="input" id="explore-search" type="search" placeholder="Search courses, skills, categories, or topics…" value="${escapeHtml(filterState.search)}" />
+            <label class="sr-only" for="explore-search">Search skills or included courses</label>
+            <input class="input" id="explore-search" type="search" placeholder="Search skills, categories, or courses within a skill…" value="${escapeHtml(filterState.search)}" />
           </div>
 
           <div style="min-width:220px;">
@@ -326,7 +272,7 @@ export async function renderExplorePage({ session, supabaseClient }) {
 
       const refresh = () => {
         const filtered = applyFilters();
-        if (countEl) countEl.textContent = `${filtered.length} of ${skills.length} competencies`;
+        if (countEl) countEl.textContent = `${filtered.length} of ${skills.length} ${skills.length === 1 ? 'skill' : 'skills'}`;
         if (resultsEl) resultsEl.innerHTML = renderCards(filtered);
         root.querySelector('#reset-explore-filters')?.addEventListener('click', () => {
           filterState = { search: '', category: 'All', level: 'All', courseFilter: 'all' };
@@ -374,3 +320,4 @@ export async function renderExplorePage({ session, supabaseClient }) {
     },
   };
 }
+

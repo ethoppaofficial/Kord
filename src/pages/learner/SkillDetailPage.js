@@ -166,6 +166,7 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
                             <div>
                               <div class="meta-line" style="margin-bottom:4px;">
                                 <span>Course ${idx + 1}</span>
+                                ${course.skillId && course.skillId !== skill.id ? `<span class="meta-sep" aria-hidden="true">·</span><span>Shared pathway</span>` : ''}
                                 <span class="meta-sep" aria-hidden="true">·</span>
                                 <span>${escapeHtml(course.difficulty)}</span>
                                 <span class="meta-sep" aria-hidden="true">·</span>

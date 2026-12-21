@@ -78,6 +78,7 @@ export function renderStatusBadge(status) {
  *   totalCoursesCount?: number;
  *   averageCoursePct?: number;
  *   userLevel?: string | null;
+ *   matchedCourseTitles?: string[];
  * }} [opts]
  */
 export function renderSkillCard(
@@ -88,6 +89,7 @@ export function renderSkillCard(
     totalCoursesCount = 0,
     averageCoursePct = 0,
     userLevel = null,
+    matchedCourseTitles = [],
   } = {}
 ) {
   const courseCount = Number(totalCoursesCount || skill.courseCount || 0);
@@ -115,6 +117,13 @@ export function renderSkillCard(
           <p class="line-clamp-2" style="font-size:14px; color:var(--color-text-secondary);">
             ${escapeHtml(skill.summary)}
           </p>
+          ${
+            matchedCourseTitles.length > 0
+              ? `<p style="font-size:12.5px; color:var(--color-text-muted); margin:0;">
+                  <strong>Matching course${matchedCourseTitles.length === 1 ? '' : 's'}:</strong> ${matchedCourseTitles.map((t) => escapeHtml(t)).join(', ')}
+                </p>`
+              : ''
+          }
         </div>
 
         <div style="display:flex; flex-direction:column; gap:12px;">
@@ -184,10 +193,13 @@ export function renderCourseCard(course, { progress = null, enrollment = null, i
         <div style="display:flex; flex-direction:column; gap:8px;">
           <div class="meta-line">
             ${
-              course.categoryName || course.skill?.category
-                ? `<span><strong>${escapeHtml(course.categoryName || course.skill?.category)}</strong></span>
+              course.skill?.title
+                ? `<span><strong>${escapeHtml(course.skill.title)}</strong></span>
                    <span class="meta-sep" aria-hidden="true">·</span>`
-                : ''
+                : course.categoryName || course.skill?.category
+                  ? `<span><strong>${escapeHtml(course.categoryName || course.skill?.category)}</strong></span>
+                     <span class="meta-sep" aria-hidden="true">·</span>`
+                  : ''
             }
             <span>${escapeHtml(course.difficulty || 'Beginner')}</span>
             <span class="meta-sep" aria-hidden="true">·</span>

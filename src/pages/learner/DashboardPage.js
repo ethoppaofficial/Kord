@@ -36,7 +36,7 @@ export async function renderDashboardPage({ session, supabaseClient }) {
           <h1 class="page-title">${escapeHtml(greetingInfo.text)}</h1>
           <p class="page-subtitle">Track active courses, completed lessons, assessment mastery, and verified skills.</p>
         </div>
-        <a href="/explore" data-link class="btn btn-primary btn-sm">Explore skills &amp; courses</a>
+        <a href="/explore" data-link class="btn btn-primary btn-sm">Explore skills</a>
       </div>
 
       <!-- 1. LEARNING -->
@@ -87,8 +87,13 @@ export async function renderDashboardPage({ session, supabaseClient }) {
                     <a href="/courses/${escapeHtml(c.slug)}" data-link style="font-weight:600; color:var(--color-navy);">${escapeHtml(c.title)}</a>
                     ${renderStatusBadge(c.progress?.isCompleted ? 'completed' : c.status)}
                   </div>
+                  ${
+                    c.skillSlug
+                      ? `<div style="font-size:12px; color:var(--color-text-muted);"><a href="/skills/${escapeHtml(c.skillSlug)}" data-link style="font-weight:600; color:var(--color-text-secondary);">${escapeHtml(c.skillTitle)}</a> · ${escapeHtml(c.difficulty)}</div>`
+                      : ''
+                  }
                   ${renderProgressRail({
-                    label: `${c.skillTitle} · ${c.difficulty}`,
+                    label: c.skillSlug ? 'Course progress' : `${c.skillTitle} · ${c.difficulty}`,
                     value: c.progress?.progressPercent || 0,
                     max: 100,
                     detail: `${c.progress?.progressPercent || 0}%`,
