@@ -17,6 +17,7 @@ import {
 } from '../../components/LessonAssignmentWorkspace.js';
 import { renderProgressRail, renderStatusBadge } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
+import { getAttemptStatus } from '../../lib/repositories/attemptUnlockRepository.js';
 
 /**
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
@@ -81,6 +82,17 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
   );
   const currentLessonAssignments = lessonAssignments.filter(
     (a) => a.lessonId === lesson.id && a.publicationStatus === 'published'
+  );
+  /** @type {Record<string, { attemptsUsed?: number; allowance?: number; unlockPending?: boolean }>} */
+  const attemptStatuses = {};
+  await Promise.all(
+    currentLessonAssignments.map(async (a) => {
+      try {
+        attemptStatuses[a.id] = await getAttemptStatus('lesson_assignment', a.id, supabaseClient);
+      } catch {
+        // Attempt status is advisory in the UI; the database enforces the cap.
+      }
+    })
   );
   const unapprovedRequired = unapprovedAssignmentsByLessonId?.[lesson.id] || [];
   const completionBlockedByAssignment = !lp?.completed && unapprovedRequired.length > 0;
@@ -220,6 +232,7 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
           assignments: currentLessonAssignments,
           submissions: lessonAssignmentSubmissions,
           enrollment,
+          attemptStatuses,
         })}
 
         <!-- Study Notes & Explicit Completion Controls -->

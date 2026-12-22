@@ -7,6 +7,8 @@ import { icon } from '../../lib/icons.js';
 import { renderCourseBreadcrumbs, renderCourseOutlineDrawer, bindCourseOutlineDrawer } from '../../components/CourseOutlineDrawer.js';
 import { renderStatusBadge, renderErrorState } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
+import { attemptSummary, TURNAROUND_TEXT } from '../../lib/reviewPolicy.js';
+import { getAttemptStatus, requestAttemptUnlock } from '../../lib/repositories/attemptUnlockRepository.js';
 
 /**
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
@@ -93,6 +95,14 @@ export async function renderChallengePage({ params, session, navigate, rerender 
   }
 
   const submissions = await getUserSubmissions(userId, challenge.id);
+  const latestSubmission = submissions[0] || null;
+  let attemptStatus = null;
+  try {
+    attemptStatus = await getAttemptStatus('challenge', challenge.id);
+  } catch {
+    // Advisory only; the database enforces the cap.
+  }
+  const attempts = attemptSummary(attemptStatus?.attemptsUsed ?? submissions.length, attemptStatus?.allowance);
   const rubricMax = challenge.maxScore || (challenge.rubric || []).reduce((sum, r) => sum + Number(r.maxPoints || 5), 0);
   const activeCourse = courseCtx?.status === 'ok' ? courseCtx.course : challenge.course;
   const backToPhasePath =
@@ -212,6 +222,8 @@ export async function renderChallengePage({ params, session, navigate, rerender 
               : `
                 <section class="card">
                   <h2 class="section-heading">${submissions.length > 0 ? 'Resubmit or add new evidence' : 'Submit your evidence'}</h2>
+                  <p style="font-size:13px; color:var(--color-text-muted); margin:0 0 12px;">${attempts.label}. ${TURNAROUND_TEXT}</p>
+                  ${attempts.exhausted && latestSubmission?.status === 'needs_revision' ? (attemptStatus?.unlockPending ? '<div class="la-guidance-note"><strong>Unlock requested.</strong> An administrator will review your note; if granted you will get one more attempt.</div>' : `<div class="field"><label class="field-label" for="challenge-unlock-note">All attempts used — request an administrator unlock</label><textarea class="textarea" id="challenge-unlock-note" style="min-height:70px;" placeholder="What will you change in your next attempt? (at least 20 characters)"></textarea><div style="margin-top:8px;"><button type="button" class="btn btn-primary btn-sm" id="challenge-request-unlock">Request unlock</button></div></div>`) : ''}
                   <form id="challenge-form" class="form-stack" novalidate>
               <div class="field">
                 <label class="field-label" for="evidence-url">Live Project / Portfolio / Video URL (optional)</label>
@@ -264,7 +276,7 @@ export async function renderChallengePage({ params, session, navigate, rerender 
                 <span id="check-explanation" style="color:var(--color-text-muted);">○ Explanation (20+ chars)</span>
               </div>
 
-              <button type="submit" class="btn btn-primary" id="challenge-submit">
+              <button type="submit" class="btn btn-primary" id="challenge-submit" ${attempts.exhausted ? 'disabled aria-disabled="true"' : ''}>
                 ${submissions.length > 0 ? 'Submit updated evidence' : 'Submit evidence for review'}
               </button>
             </form>
@@ -320,6 +332,19 @@ export async function renderChallengePage({ params, session, navigate, rerender 
     /** @param {HTMLElement} root */
     bind(root) {
       bindCourseOutlineDrawer(root);
+      root.querySelector('#challenge-request-unlock')?.addEventListener('click', async (e) => {
+        const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
+        const noteEl = /** @type {HTMLTextAreaElement | null} */ (root.querySelector('#challenge-unlock-note'));
+        btn.disabled = true;
+        try {
+          await requestAttemptUnlock('challenge', challenge.id, noteEl?.value || '');
+          showToast('Unlock requested. An administrator will review your note.', 'success');
+          rerender();
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err instanceof Error ? err.message : 'Unable to request unlock.', 'error');
+        }
+      });
       const form = /** @type {HTMLFormElement | null} */ (root.querySelector('#challenge-form'));
       const urlEl = /** @type {HTMLInputElement | null} */ (root.querySelector('#evidence-url'));
       const repoUrlEl = /** @type {HTMLInputElement | null} */ (root.querySelector('#evidence-repo-url'));

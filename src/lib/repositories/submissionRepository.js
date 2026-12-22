@@ -173,7 +173,7 @@ export async function adminListSubmissions(clientOverride = supabase) {
   const { data, error } = await client
     .from('submissions')
     .select('*, profiles!submissions_user_id_fkey(full_name, email), challenges!submissions_challenge_id_fkey(title, rubric, skill_id, course_id)')
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: true });
   if (error) throw error;
   return (data || []).map((row) => ({
     ...mapSubmission(row),
@@ -206,12 +206,15 @@ export async function adminReviewSubmission(
   },
   clientOverride = supabase
 ) {
-  const client = requireSupabaseClient(clientOverride);
   const cleanFeedback = String(feedback || '').trim();
   if (!cleanFeedback) {
     throw new Error('Reviewer feedback is required.');
   }
+  if (status === 'needs_revision' && cleanFeedback.length < 10) {
+    throw new Error('Actionable revision feedback (at least 10 characters) is required when requesting revision.');
+  }
 
+  const client = requireSupabaseClient(clientOverride);
   const key = buildIdempotencyKey('admin-review', submissionId, status, rubricTotal, cleanFeedback);
   return runIdempotent(key, async () => {
     const { data, error } = await client.rpc('review_submission', {

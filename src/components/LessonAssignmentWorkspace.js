@@ -11,6 +11,8 @@ import { registerSessionCleanup } from '../lib/sessionLifecycle.js';
 import { icon } from '../lib/icons.js';
 import { renderStatusBadge } from './Common.js';
 import { showToast } from './Toast.js';
+import { attemptSummary, TURNAROUND_TEXT } from '../lib/reviewPolicy.js';
+import { requestAttemptUnlock } from '../lib/repositories/attemptUnlockRepository.js';
 
 /**
  * Per-assignment transient workspace UI state (draft text, links, confirm prompt, signed preview URLs).
@@ -163,11 +165,20 @@ function renderRubricAndFeedback(sub, rubric, signedUrlByFileId = {}) {
 }
 
 /**
+ * @param {import('../types/kord.d.ts').LessonAssignmentSubmission | null} latest
+ * @param {{ remaining: number }} attempts
+ */
+function isNeedsRevisionExhausted(latest, attempts) {
+  return latest?.status === 'needs_revision' && attempts.remaining === 0;
+}
+
+/**
  * Renders all published lesson assignments on a lesson page.
  * @param {{
  *   assignments?: import('../types/kord.d.ts').LessonAssignment[];
  *   submissions?: import('../types/kord.d.ts').LessonAssignmentSubmission[];
  *   enrollment?: import('../types/kord.d.ts').CourseEnrollment | null;
+ *   attemptStatuses?: Record<string, { attemptsUsed?: number; allowance?: number; unlockPending?: boolean }>;
  * }} params
  * @returns {string}
  */
@@ -175,6 +186,7 @@ export function renderLessonAssignmentWorkspace({
   assignments = [],
   submissions = [],
   enrollment = null,
+  attemptStatuses = {},
 }) {
   const published = (assignments || [])
     .filter((a) => a.publicationStatus === 'published')
@@ -193,7 +205,7 @@ export function renderLessonAssignmentWorkspace({
           <h2 class="section-heading" style="margin:4px 0 0;">Required &amp; Practical Deliverables</h2>
         </div>
         <p style="font-size:13px; color:var(--color-text-muted); margin:0;">
-          Submit your work for administrator review. Approved required assignments unlock the next lesson.
+          Submit your work for administrator review. Approved required assignments unlock the next lesson. ${TURNAROUND_TEXT} You have 3 attempts per assignment.
         </p>
       </div>
 
@@ -210,12 +222,19 @@ export function renderLessonAssignmentWorkspace({
             const latest = versions[0] || null;
             const ui = getUiState(assignment.id, draft, latest);
 
+            const attemptStatus = attemptStatuses[assignment.id] || null;
+            const attempts = attemptSummary(
+              attemptStatus?.attemptsUsed ?? versions.length,
+              attemptStatus?.allowance
+            );
+            const isExhausted = isNeedsRevisionExhausted(latest, attempts);
             const isAwaitingReview = latest?.status === 'submitted';
             const isApproved = latest?.status === 'approved';
             const isNeedsRevision = latest?.status === 'needs_revision';
             const canEdit =
               !isAwaitingReview &&
               !isApproved &&
+              !isExhausted &&
               (!isNeedsRevision || Boolean(ui.revisionOpen) || Boolean(draft));
             const isGrandfathered =
               enrollment &&
@@ -251,6 +270,8 @@ export function renderLessonAssignmentWorkspace({
                       <span>${assignment.required !== false ? (isGrandfathered ? 'Required (Grandfathered)' : 'Required for progression') : 'Optional'}</span>
                       <span class="meta-sep" aria-hidden="true">·</span>
                       <span class="mono-num">Max score: ${assignment.maxScore}</span>
+                      <span class="meta-sep" aria-hidden="true">·</span>
+                      <span class="mono-num">${attempts.label}</span>
                       ${
                         assignment.dueAt
                           ? `<span class="meta-sep" aria-hidden="true">·</span><span>Due ${formatDateTime(assignment.dueAt)}</span>`
@@ -323,7 +344,7 @@ export function renderLessonAssignmentWorkspace({
                           <span class="mono-num" style="font-size:12px; color:var(--color-text-muted);">Submitted ${formatDateTime(latest.submittedAt || latest.createdAt)}</span>
                         </div>
                         <p style="font-size:13.5px; color:var(--color-text-secondary); margin:0 0 10px;">
-                          Your submission is awaiting administrator review. Submitted deliverables cannot be edited while under review.
+                          Your submission is awaiting administrator review. ${TURNAROUND_TEXT} Submitted deliverables cannot be edited while under review.
                         </p>
                         ${
                           latest.responseText
@@ -379,13 +400,21 @@ export function renderLessonAssignmentWorkspace({
                     ? `
                       ${renderRubricAndFeedback(latest, assignment.rubric || [], ui.signedUrlByFileId)}
                       ${
-                        !canEdit
-                          ? `<div style="display:flex; justify-content:flex-start;">
-                              <button type="button" class="btn btn-primary btn-sm" data-la-start-revision="${escapeHtml(assignment.id)}">
-                                Start Revision (Version ${latest.versionNumber + 1})
-                              </button>
-                            </div>`
-                          : ''
+                        isExhausted
+                          ? attemptStatus?.unlockPending
+                            ? `<div class="la-guidance-note"><strong>Unlock requested.</strong> An administrator will review your note; if granted you will get one more attempt.</div>`
+                            : `<div class="field">
+                                <label class="field-label" for="la-unlock-note-${escapeHtml(assignment.id)}">All attempts used — request an administrator unlock</label>
+                                <textarea class="textarea" id="la-unlock-note-${escapeHtml(assignment.id)}" data-la-unlock-note="${escapeHtml(assignment.id)}" style="min-height:70px;" placeholder="What will you change in your next attempt? (at least 20 characters)"></textarea>
+                                <div style="margin-top:8px;"><button type="button" class="btn btn-primary btn-sm" data-la-request-unlock="${escapeHtml(assignment.id)}">Request unlock</button></div>
+                              </div>`
+                          : !canEdit
+                            ? `<div style="display:flex; justify-content:flex-start;">
+                                <button type="button" class="btn btn-primary btn-sm" data-la-start-revision="${escapeHtml(assignment.id)}">
+                                  Start Revision (Version ${latest.versionNumber + 1})
+                                </button>
+                              </div>`
+                            : ''
                       }
                     `
                     : ''
@@ -818,6 +847,25 @@ export function bindLessonAssignmentWorkspace(
       } finally {
         ui.busy = false;
         rerender({ silent: true });
+      }
+    });
+  });
+
+  root.querySelectorAll('[data-la-request-unlock]').forEach((node) => {
+    const btn = /** @type {HTMLButtonElement} */ (node);
+    const aid = btn.dataset.laRequestUnlock || '';
+    btn.addEventListener('click', async () => {
+      const noteEl = /** @type {HTMLTextAreaElement | null} */ (
+        root.querySelector(`[data-la-unlock-note="${aid}"]`)
+      );
+      btn.disabled = true;
+      try {
+        await requestAttemptUnlock('lesson_assignment', aid, noteEl?.value || '', supabaseClient);
+        showToast('Unlock requested. An administrator will review your note.', 'success');
+        rerender();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err instanceof Error ? err.message : 'Unable to request unlock.', 'error');
       }
     });
   });

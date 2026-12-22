@@ -23,7 +23,7 @@ function collectFiles(dir, extFilter) {
   return out;
 }
 
-test('Ordered Supabase migrations 000001-000017 exist and stay non-destructive', () => {
+test('Ordered Supabase migrations 000001-000018 exist and stay non-destructive', () => {
   const files = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
   assert.deepEqual(files, [
     '20261121000001_extensions_and_schema.sql',
@@ -43,6 +43,7 @@ test('Ordered Supabase migrations 000001-000017 exist and stay non-destructive',
     '20261129000015_assessment_schema_alignment.sql',
     '20261130000016_lesson_assignments.sql',
     '20261207000017_curriculum_reset_archive.sql',
+    '20261222000018_resubmission_turnaround_policy.sql',
   ]);
 
   for (const file of files) {

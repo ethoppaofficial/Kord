@@ -21,6 +21,22 @@ import { icon } from '../../lib/icons.js';
 import { renderAdminLayout } from '../../components/AdminLayout.js';
 import { renderStatusBadge, renderEmptyState, renderProgressRail } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
+import { queueAge } from '../../lib/reviewPolicy.js';
+import {
+  adminListAttemptUnlocks,
+  adminDecideAttemptUnlock,
+} from '../../lib/repositories/attemptUnlockRepository.js';
+
+/**
+ * @param {string | undefined} submittedAt
+ * @param {boolean} pending
+ */
+function ageBadge(submittedAt, pending) {
+  if (!pending || !submittedAt) return '';
+  const age = queueAge(submittedAt);
+  const color = age.level === 'overdue' ? 'var(--color-danger, #b42318)' : age.level === 'approaching' ? 'var(--color-warning, #b54708)' : 'var(--color-text-muted)';
+  return `<div class="mono-num" style="font-size:11.5px; color:${color}; margin-top:2px;">${escapeHtml(age.label)}</div>`;
+}
 
 let reviewQueueTab = 'challenges'; // 'challenges' | 'assignments' | 'written'
 let subFilter = 'pending';
@@ -77,7 +93,7 @@ const FEEDBACK_SNIPPETS = [
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
 export async function renderAdminSubmissionsPage({ currentPath, session, rerender, supabaseClient }) {
-  const [submissions, writtenAttempts, assignmentQueue, pendingAssignmentCountRes, courses] = await Promise.all([
+  const [submissions, writtenAttempts, assignmentQueue, pendingAssignmentCountRes, courses, unlockRequests] = await Promise.all([
     adminListSubmissions(supabaseClient),
     adminListPendingAssessmentAttempts(supabaseClient),
     adminListLessonAssignmentSubmissions(laFilters, supabaseClient).catch(() => ({
@@ -93,11 +109,15 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
       pageSize: 1,
     })),
     listAllCourses({ includeDrafts: true, client: supabaseClient }).catch(() => []),
+    adminListAttemptUnlocks(supabaseClient).catch(() => []),
   ]);
 
   const pendingWrittenCount = writtenAttempts.filter((a) => a.reviewStatus === 'pending_review').length;
   const pendingAssignmentsCount = Number(pendingAssignmentCountRes?.totalCount ?? 0);
-  const filtered = submissions.filter((s) => (subFilter === 'all' ? true : s.status === subFilter));
+  const filtered = submissions
+    .filter((s) => (subFilter === 'all' ? true : s.status === subFilter))
+    .slice()
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
 
   if (!selectedSubId || !filtered.some((s) => s.id === selectedSubId)) {
     selectedSubId = filtered[0]?.id || submissions[0]?.id || null;
@@ -152,7 +172,7 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
     <div class="page-header">
       <div>
         <h1 class="page-title">Review Submissions &amp; Written Exams</h1>
-        <p class="page-subtitle">Grade practical challenges, lesson assignments, and manual written assessment items.</p>
+        <p class="page-subtitle">Grade practical challenges, lesson assignments, and manual written assessment items. Queues are oldest-first; turnaround target 2 business days, maximum 5.</p>
       </div>
 
       <div class="segmented" role="tablist">
@@ -167,6 +187,32 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
         </button>
       </div>
     </div>
+
+    ${
+      unlockRequests.filter((u) => u.status === 'requested').length > 0
+        ? `<section class="card" style="margin-bottom:16px;" aria-label="Unlock requests">
+            <h2 style="font-size:1.05rem; margin:0 0 10px;">Attempt unlock requests (${unlockRequests.filter((u) => u.status === 'requested').length})</h2>
+            <div class="divider-list">
+              ${unlockRequests
+                .filter((u) => u.status === 'requested')
+                .map(
+                  (u) => `<div class="divider-row" style="align-items:flex-start; gap:12px;">
+                    <div style="flex:1; min-width:220px;">
+                      <div style="font-weight:600; color:var(--color-navy);">${escapeHtml(u.learnerName || 'Learner')} — ${escapeHtml(u.targetTitle || 'Submission')}</div>
+                      <div style="font-size:12px; color:var(--color-text-muted);">${escapeHtml(u.learnerEmail || '')} · ${formatDateTime(u.requestedAt)}</div>
+                      <p style="font-size:13px; color:var(--color-text-secondary); margin:6px 0 0; white-space:pre-line;">${escapeHtml(u.note || '')}</p>
+                    </div>
+                    <div style="display:flex; gap:8px;">
+                      <button type="button" class="btn btn-primary btn-sm" data-unlock-grant="${escapeHtml(u.id)}">Grant one attempt</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-unlock-deny="${escapeHtml(u.id)}">Deny</button>
+                    </div>
+                  </div>`
+                )
+                .join('')}
+            </div>
+          </section>`
+        : ''
+    }
 
     ${
       reviewQueueTab === 'challenges'
@@ -208,6 +254,7 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
                     <div style="font-size:12px; color:var(--color-text-muted); margin-top:2px;">
                       ${escapeHtml(sub.learnerEmail)} · ${formatDateTime(sub.createdAt)}
                     </div>
+                    ${ageBadge(sub.createdAt, sub.status === 'pending')}
                   </div>
                   ${renderStatusBadge(sub.status)}
                 </div>
@@ -412,6 +459,7 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
                     <div class="mono-num" style="font-size:11.5px; color:var(--color-text-muted); margin-top:2px;">
                       v${item.versionNumber} · ${formatDateTime(item.submittedAt || item.createdAt)} · ${item.assignmentRequired ? 'Required' : 'Optional'}
                     </div>
+                    ${ageBadge(item.submittedAt || item.createdAt, item.status === 'submitted')}
                   </div>
                   ${renderStatusBadge(item.status)}
                 </div>
@@ -704,6 +752,22 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
     html: renderAdminLayout({ currentPath, innerHtml }),
     /** @param {HTMLElement} root */
     bind(root) {
+      root.querySelectorAll('[data-unlock-grant], [data-unlock-deny]').forEach((node) => {
+        const btn = /** @type {HTMLButtonElement} */ (node);
+        btn.addEventListener('click', async () => {
+          const grant = Boolean(btn.dataset.unlockGrant);
+          const id = btn.dataset.unlockGrant || btn.dataset.unlockDeny || '';
+          btn.disabled = true;
+          try {
+            await adminDecideAttemptUnlock(id, grant, supabaseClient);
+            showToast(grant ? 'One extra attempt granted.' : 'Unlock request denied.', 'success');
+            rerender();
+          } catch (err) {
+            btn.disabled = false;
+            showToast(err instanceof Error ? err.message : 'Unable to decide unlock request.', 'error');
+          }
+        });
+      });
       root.querySelectorAll('[data-queue-tab]').forEach((node) => {
         const btn = /** @type {HTMLElement} */ (node);
         btn.addEventListener('click', () => {
