@@ -102,6 +102,13 @@ export function mountApp(rootEl, options = {}) {
   };
   /** @type {import('../types/kord.d.ts').KordUser | null} */
   let currentUser = null;
+  /** @type {import('../types/kord.d.ts').AuthSession | null} */
+  let lastKnownSession = null;
+  /** @type {Promise<void> | null} */
+  let verifyInFlight = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let verifyDebounceTimer = null;
+  let lastConnectionToastAt = 0;
 
   initTheme();
 
@@ -121,6 +128,68 @@ export function mountApp(rootEl, options = {}) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
     return renderCurrentRoute({ animateRoute: true });
+  }
+
+  /**
+   * Verify the session without conflating a failed check with a
+   * sign-out. Transient errors are retried once after a short delay;
+   * a persistent error is reported as 'error' so callers keep the
+   * last known UI instead of kicking the user to /login (SEC-14).
+   *
+   * @returns {Promise<import('../types/kord.d.ts').SessionResolution>}
+   */
+  async function resolveSessionWithRetry() {
+    const attempt = async () => {
+      if (typeof auth.getCurrentSessionResult === 'function') {
+        return auth.getCurrentSessionResult();
+      }
+      try {
+        const session = await auth.getCurrentSession();
+        return session
+          ? { status: 'authenticated', session, error: null }
+          : { status: 'signed_out', session: null, error: null };
+      } catch (err) {
+        return {
+          status: 'error',
+          session: null,
+          error: err instanceof Error ? err : new Error('Unable to verify session.'),
+        };
+      }
+    };
+
+    let result;
+    try {
+      result = await attempt();
+    } catch (err) {
+      result = {
+        status: 'error',
+        session: null,
+        error: err instanceof Error ? err : new Error('Unable to verify session.'),
+      };
+    }
+    if (result.status !== 'error' || destroyed) return result;
+
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (destroyed) return result;
+    try {
+      return await attempt();
+    } catch (err) {
+      return {
+        status: 'error',
+        session: null,
+        error: err instanceof Error ? err : new Error('Unable to verify session.'),
+      };
+    }
+  }
+
+  function showConnectionProblemToast() {
+    const now = Date.now();
+    if (now - lastConnectionToastAt < 30000) return;
+    lastConnectionToastAt = now;
+    showToast(
+      'We could not verify your session just now. You are still signed in here; check your connection if this keeps happening.',
+      'info'
+    );
   }
 
   /** @param {{ event?: string; session?: import('../types/kord.d.ts').AuthSession | null; crossTab?: boolean }} [payload] */
@@ -147,15 +216,20 @@ export function mountApp(rootEl, options = {}) {
     const prevRole = lastKnownAuth.role;
     const nextUserId = incomingSession?.user?.id || null;
     const nextRole = incomingSession?.user?.role || null;
+    if (nextUserId && incomingSession) {
+      lastKnownSession = incomingSession;
+    }
 
     if (prevUserId && !nextUserId) {
       lastKnownAuth = { initialized: true, userId: null, role: null };
+      lastKnownSession = null;
       closeModal();
       runSessionCleanup();
       rootEl.innerHTML = '';
-      if (crossTab) {
-        showToast('Your session ended in another tab. Please sign in again.', 'info');
-      }
+      // Honest wording: with per-tab sessionStorage we cannot prove
+      // another tab ended this session (it may have been revoked
+      // server-side or expired), so do not claim that.
+      showToast('Your session ended. Please sign in again.', 'info');
       if (window.location.pathname !== '/login') {
         window.history.replaceState({}, '', '/login');
       }
@@ -165,11 +239,12 @@ export function mountApp(rootEl, options = {}) {
 
     if (prevUserId && nextUserId && prevUserId !== nextUserId) {
       lastKnownAuth = { initialized: true, userId: nextUserId, role: nextRole };
+      lastKnownSession = incomingSession || null;
       closeModal();
       runSessionCleanup();
       rootEl.innerHTML = '';
       showToast(
-        'Active account changed in another tab. Updating view to match the current session.',
+        'Active account changed. Updating view to match the current session.',
         'info'
       );
       const dest = getHomePathForRole(nextRole);
@@ -180,6 +255,7 @@ export function mountApp(rootEl, options = {}) {
 
     if (prevUserId && prevUserId === nextUserId && prevRole !== nextRole) {
       lastKnownAuth = { initialized: true, userId: nextUserId, role: nextRole };
+      lastKnownSession = incomingSession || null;
       closeModal();
       runSessionCleanup();
       rootEl.innerHTML = '';
@@ -192,6 +268,7 @@ export function mountApp(rootEl, options = {}) {
 
     if (!prevUserId && nextUserId) {
       lastKnownAuth = { initialized: true, userId: nextUserId, role: nextRole };
+      lastKnownSession = incomingSession || null;
       closeModal();
       runSessionCleanup();
       const pathname = window.location.pathname || '/';
@@ -201,7 +278,7 @@ export function mountApp(rootEl, options = {}) {
         (matched?.route.access === 'auth_page' ||
           (matched?.route.access === 'public' && nextRole === 'admin'))
       ) {
-        showToast('Signed in from another tab. Opening your workspace.', 'info');
+        showToast('Signed in. Opening your workspace.', 'info');
         const dest = getHomePathForRole(nextRole);
         window.history.replaceState({}, '', dest);
         await renderCurrentRoute({ animateRoute: true });
@@ -211,24 +288,57 @@ export function mountApp(rootEl, options = {}) {
     }
   }
 
-  async function verifyActiveSession() {
-    if (destroyed || localSignOutInProgress || !lastKnownAuth.initialized) return;
-    let freshSession;
-    try {
-      freshSession = await auth.getCurrentSession();
-    } catch {
-      freshSession = null;
+  function verifyActiveSession() {
+    if (destroyed || localSignOutInProgress || !lastKnownAuth.initialized) {
+      return Promise.resolve();
     }
-    if (destroyed || localSignOutInProgress) return;
-    const freshUserId = freshSession?.user?.id || null;
-    const freshRole = freshSession?.user?.role || null;
-    if (freshUserId !== lastKnownAuth.userId || freshRole !== lastKnownAuth.role) {
-      await handleAuthChange({
-        event: freshUserId ? 'SIGNED_IN' : 'SIGNED_OUT',
-        session: freshSession,
-        crossTab: true,
-      });
+    // Coalesce concurrent verifications (focus + visibilitychange
+    // often fire together) into a single in-flight check.
+    if (verifyInFlight) return verifyInFlight;
+
+    verifyInFlight = (async () => {
+      const result = await resolveSessionWithRetry();
+      if (destroyed || localSignOutInProgress) return;
+
+      if (result.status === 'error') {
+        // Unknown, not signed out: keep the current UI and last
+        // known auth state. Never synthesise a cross-tab sign-out.
+        if (lastKnownAuth.userId) {
+          showConnectionProblemToast();
+        }
+        return;
+      }
+
+      const freshSession = result.session;
+      const freshUserId = freshSession?.user?.id || null;
+      const freshRole = freshSession?.user?.role || null;
+      if (freshUserId && freshSession) {
+        lastKnownSession = freshSession;
+      }
+      if (freshUserId !== lastKnownAuth.userId || freshRole !== lastKnownAuth.role) {
+        await handleAuthChange({
+          event: freshUserId ? 'SIGNED_IN' : 'SIGNED_OUT',
+          session: freshSession,
+          // Not initiated in this tab, so the view must resync.
+          // (Wording no longer claims another tab was involved.)
+          crossTab: true,
+        });
+      }
+    })().finally(() => {
+      verifyInFlight = null;
+    });
+
+    return verifyInFlight;
+  }
+
+  function scheduleVerifyActiveSession() {
+    if (verifyDebounceTimer) {
+      clearTimeout(verifyDebounceTimer);
     }
+    verifyDebounceTimer = setTimeout(() => {
+      verifyDebounceTimer = null;
+      verifyActiveSession();
+    }, 250);
   }
 
   async function renderCurrentRoute({ silent = false, animateRoute = false } = {}) {
@@ -250,6 +360,7 @@ export function mountApp(rootEl, options = {}) {
     const matched = matchRoute(ROUTES, pathname);
 
     let session;
+    let sessionCheckFailed = false;
     /** @type {import('../types/kord.d.ts').RecoveryState | null} */
     let recoveryState = null;
     /** @type {import('../types/kord.d.ts').OAuthCallbackState | null} */
@@ -268,10 +379,22 @@ export function mountApp(rootEl, options = {}) {
         oauthCallbackState = await auth.resolveOAuthCallback();
         session = oauthCallbackState?.session || null;
       } else {
-        session = await auth.getCurrentSession();
+        const result = await resolveSessionWithRetry();
+        if (result.status === 'error') {
+          // Transient failure: fall back to the last known session
+          // instead of treating the user as signed out.
+          sessionCheckFailed = true;
+          session = lastKnownSession;
+        } else {
+          session = result.session;
+        }
       }
     } catch {
-      session = null;
+      sessionCheckFailed = true;
+      session =
+        matched?.route.access === 'recovery' || matched?.route.access === 'oauth_callback'
+          ? null
+          : lastKnownSession;
       if (matched?.route.access === 'recovery') {
         recoveryState = {
           status: 'invalid_link',
@@ -289,12 +412,17 @@ export function mountApp(rootEl, options = {}) {
 
     if (seq !== renderSeq || destroyed) return;
 
+    if (sessionCheckFailed && lastKnownAuth.userId) {
+      showConnectionProblemToast();
+    }
+
     const resolvedUserId = session?.user?.id || null;
     const resolvedRole = session?.user?.role || null;
 
-    if (lastKnownAuth.initialized) {
+    if (lastKnownAuth.initialized && !sessionCheckFailed) {
       if (lastKnownAuth.userId && !resolvedUserId) {
         lastKnownAuth = { initialized: true, userId: null, role: null };
+        lastKnownSession = null;
         closeModal();
         runSessionCleanup();
         rootEl.innerHTML = '';
@@ -324,11 +452,16 @@ export function mountApp(rootEl, options = {}) {
       }
     }
 
-    lastKnownAuth = {
-      initialized: true,
-      userId: resolvedUserId,
-      role: resolvedRole,
-    };
+    if (!sessionCheckFailed) {
+      lastKnownAuth = {
+        initialized: true,
+        userId: resolvedUserId,
+        role: resolvedRole,
+      };
+      lastKnownSession = session || null;
+    } else if (!lastKnownAuth.initialized) {
+      lastKnownAuth = { initialized: true, userId: null, role: null };
+    }
     currentUser = session?.user || null;
     const saveThemePref = typeof auth.saveThemePreference === 'function' ? auth.saveThemePreference : null;
     syncUserThemePreference(currentUser, {
@@ -489,6 +622,7 @@ export function mountApp(rootEl, options = {}) {
       runSessionCleanup();
       await auth.signOut();
       lastKnownAuth = { initialized: true, userId: null, role: null };
+      lastKnownSession = null;
       if (toastMessage) {
         showToast(toastMessage, 'info');
       }
@@ -579,12 +713,12 @@ export function mountApp(rootEl, options = {}) {
   };
 
   const onWindowFocus = () => {
-    verifyActiveSession();
+    scheduleVerifyActiveSession();
   };
 
   const onVisibilityChange = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      verifyActiveSession();
+      scheduleVerifyActiveSession();
     }
   };
 
@@ -610,6 +744,10 @@ export function mountApp(rootEl, options = {}) {
     renderCurrentRoute,
     destroy() {
       destroyed = true;
+      if (verifyDebounceTimer) {
+        clearTimeout(verifyDebounceTimer);
+        verifyDebounceTimer = null;
+      }
       unsubscribeAuth();
       document.removeEventListener('click', onDocumentClick);
       document.removeEventListener('keydown', onDocumentKeyDown);

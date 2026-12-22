@@ -32,6 +32,17 @@ export interface AuthSession {
   user: KordUser;
 }
 
+/**
+ * Result of verifying the current session. 'error' means the check
+ * itself failed (network, token-refresh race, profile query) and the
+ * sign-in state is unknown — it must never be treated as a sign-out.
+ */
+export interface SessionResolution {
+  status: 'authenticated' | 'signed_out' | 'error';
+  session: AuthSession | null;
+  error: Error | null;
+}
+
 export interface AuthChangePayload {
   event: string;
   rawEvent?: string;
@@ -116,7 +127,9 @@ export interface SupabaseAuthLike {
     data: { user: SupabaseAuthUserLike | null };
     error: SupabaseAuthErrorLike | null;
   }>;
-  signOut(): Promise<{ error: SupabaseAuthErrorLike | null } | void>;
+  signOut(options?: {
+    scope?: 'global' | 'local' | 'others';
+  }): Promise<{ error: SupabaseAuthErrorLike | null } | void>;
   onAuthStateChange(
     callback: (event: string, session: SupabaseAuthSessionLike | null) => void
   ): {
@@ -158,6 +171,7 @@ export type AppSupabaseClient = SupabaseClient | SupabaseClientLike;
 
 export interface AuthService {
   getCurrentSession: () => Promise<AuthSession | null>;
+  getCurrentSessionResult?: () => Promise<SessionResolution>;
   signIn: (creds: { email: string; password: string }) => Promise<AuthSession | null>;
   signUp: (creds: {
     firstName: string;

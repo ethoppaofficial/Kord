@@ -152,40 +152,66 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
   }
 
   /**
+   * Resolve an auth user into a session, distinguishing a genuine
+   * signed-out/unavailable account from a transient failure (network,
+   * token-refresh race, momentary profile-query error). Callers that
+   * verify an existing session must treat 'error' as "unknown — keep
+   * the current UI", never as a sign-out (SEC-14).
+   *
    * @param {import('../../types/kord.d.ts').SupabaseAuthUserLike | null | undefined} authUser
    * @param {{ throwOnSuspended?: boolean }} [opts]
-   * @returns {Promise<import('../../types/kord.d.ts').AuthSession | null>}
+   * @returns {Promise<import('../../types/kord.d.ts').SessionResolution>}
    */
-  async function buildSupabaseSession(authUser, { throwOnSuspended = false } = {}) {
-    if (!authUser) return null;
+  async function buildSupabaseSessionResult(authUser, { throwOnSuspended = false } = {}) {
+    if (!authUser) return { status: 'signed_out', session: null, error: null };
     const client = getSupabaseClient();
-    const { data: profile, error: profileError } = await client
-      .from('profiles')
-      .select('id, email, first_name, full_name, role, account_status')
-      .eq('id', authUser.id)
-      .single();
+    let profile;
+    let profileError;
+    try {
+      ({ data: profile, error: profileError } = await client
+        .from('profiles')
+        .select('id, email, first_name, full_name, role, account_status')
+        .eq('id', authUser.id)
+        .single());
+    } catch (err) {
+      return {
+        status: 'error',
+        session: null,
+        error: err instanceof Error ? err : new Error('Unable to load user profile.'),
+      };
+    }
 
     const profileRecord = /** @type {Record<string, unknown> | null} */ (profile);
     const profileRole = profileRecord?.role;
     if (profileError || !profileRecord || (profileRole !== 'learner' && profileRole !== 'admin')) {
       if (profileError) {
         console.warn('Unable to load user profile:', profileError.message);
+        // PGRST116 = no profile row: deterministic, account unavailable.
+        // Anything else may be transient and must not end the session.
+        if (profileError.code !== 'PGRST116') {
+          return {
+            status: 'error',
+            session: null,
+            error: new Error(profileError.message || 'Unable to load user profile.'),
+          };
+        }
       }
-      return null;
+      return { status: 'signed_out', session: null, error: null };
     }
 
     const accountStatus =
       String(profileRecord.account_status || 'active') === 'suspended' ? 'suspended' : 'active';
     if (accountStatus !== 'active') {
       try {
-        await client.auth.signOut();
+        // Local scope: end this tab's session only, not every device.
+        await client.auth.signOut({ scope: 'local' });
       } catch {
         // Ignore secondary signOut failure
       }
       if (throwOnSuspended) {
         throw new Error('This account has been suspended. Contact an administrator.');
       }
-      return null;
+      return { status: 'signed_out', session: null, error: null };
     }
 
     const emailPrefix = String(authUser.email || 'user').split('@')[0];
@@ -205,30 +231,79 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
       rawThemePref === 'light' || rawThemePref === 'dark' ? rawThemePref : null;
 
     return {
-      user: {
-        id: authUser.id,
-        email: String(profileRecord.email || authUser.email || ''),
-        firstName,
-        fullName,
-        role: profileRole,
-        accountStatus,
-        themePreference,
+      status: 'authenticated',
+      session: {
+        user: {
+          id: authUser.id,
+          email: String(profileRecord.email || authUser.email || ''),
+          firstName,
+          fullName,
+          role: profileRole,
+          accountStatus,
+          themePreference,
+        },
       },
+      error: null,
     };
   }
 
-  async function getCurrentSession() {
-    if (!supabaseClient) return null;
-    const { data: sessionData, error } = await supabaseClient.auth.getSession();
-    if (error || !sessionData?.session?.user) {
+  /**
+   * Backwards-compatible wrapper: session or null. New verification
+   * code should use the *Result variants so transient errors are not
+   * mistaken for a sign-out.
+   *
+   * @param {import('../../types/kord.d.ts').SupabaseAuthUserLike | null | undefined} authUser
+   * @param {{ throwOnSuspended?: boolean }} [opts]
+   * @returns {Promise<import('../../types/kord.d.ts').AuthSession | null>}
+   */
+  async function buildSupabaseSession(authUser, opts = {}) {
+    const result = await buildSupabaseSessionResult(authUser, opts);
+    return result.session;
+  }
+
+  /**
+   * @returns {Promise<import('../../types/kord.d.ts').SessionResolution>}
+   */
+  async function getCurrentSessionResult() {
+    if (!supabaseClient) return { status: 'signed_out', session: null, error: null };
+    let sessionData;
+    let error;
+    try {
+      ({ data: sessionData, error } = await supabaseClient.auth.getSession());
+    } catch (err) {
+      return {
+        status: 'error',
+        session: null,
+        error: err instanceof Error ? err : new Error('Unable to verify session.'),
+      };
+    }
+    if (error) {
+      // A getSession error (network, refresh race) is not proof the
+      // user signed out; report it as unknown so callers keep the UI.
+      return {
+        status: 'error',
+        session: null,
+        error: new Error(error.message || 'Unable to verify session.'),
+      };
+    }
+    if (!sessionData?.session?.user) {
       recoveryMode = false;
-      return null;
+      return { status: 'signed_out', session: null, error: null };
     }
     const cb = parseRecoveryCallbackFromUrl();
     if (cb.hasAccessToken && cb.type === 'recovery') {
       recoveryMode = true;
     }
-    return buildSupabaseSession(sessionData.session.user);
+    const result = await buildSupabaseSessionResult(sessionData.session.user);
+    if (result.status === 'signed_out') {
+      recoveryMode = false;
+    }
+    return result;
+  }
+
+  async function getCurrentSession() {
+    const result = await getCurrentSessionResult();
+    return result.session;
   }
 
   /** @param {{ email: string; password: string }} creds */
@@ -442,7 +517,7 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
 
         if (!hydrated) {
           try {
-            await supabaseClient.auth.signOut();
+            await supabaseClient.auth.signOut({ scope: 'local' });
           } catch {
             // Ignore secondary signOut failure
           }
@@ -698,7 +773,10 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
     const client = getSupabaseClient();
     localAuthPendingCount += 1;
     try {
-      await client.auth.signOut();
+      // Explicit local scope: signing out here must not revoke the
+      // user's sessions on other tabs/devices (supabase-js defaults
+      // to global scope, which caused surprise sign-outs elsewhere).
+      await client.auth.signOut({ scope: 'local' });
     } finally {
       localAuthPendingCount = Math.max(0, localAuthPendingCount - 1);
     }
@@ -748,16 +826,23 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
           }
         }
 
-        const resolvedSession = rawSession?.user
-          ? await buildSupabaseSession(rawSession.user)
-          : null;
+        const resolved = rawSession?.user
+          ? await buildSupabaseSessionResult(rawSession.user)
+          : { status: 'signed_out', session: null, error: null };
 
         if (!active || seq !== eventSeq) return;
+
+        if (resolved.status === 'error') {
+          // Transient hydration failure: keep the current UI rather
+          // than notifying a null session, which reads as sign-out.
+          console.warn('Unable to verify session change:', resolved.error?.message);
+          return;
+        }
 
         listener({
           event,
           rawEvent: event,
-          session: resolvedSession,
+          session: resolved.session,
           crossTab: !initiatedLocally,
         });
       });
@@ -790,6 +875,7 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
 
   return {
     getCurrentSession,
+    getCurrentSessionResult,
     signIn,
     signUp,
     signInWithGoogle,
@@ -809,6 +895,7 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
 const defaultAuthService = createAuthService();
 
 export const getCurrentSession = defaultAuthService.getCurrentSession;
+export const getCurrentSessionResult = defaultAuthService.getCurrentSessionResult;
 export const signIn = defaultAuthService.signIn;
 export const signUp = defaultAuthService.signUp;
 export const signInWithGoogle = defaultAuthService.signInWithGoogle;

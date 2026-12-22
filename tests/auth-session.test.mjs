@@ -542,3 +542,139 @@ test('Auth Pages: Password fields allow users to view and hide passwords across 
   }
   resetMount.ctrl.destroy();
 });
+
+test('SEC-14: session resolution distinguishes transient errors from genuine sign-out', async () => {
+  const fakeUser = { id: 'u-1', email: 'learner@test.local', user_metadata: {} };
+
+  /**
+   * @param {{ sessionError?: { message: string } | null; profileResult?: { data: Record<string, unknown> | null; error: { code?: string; message: string } | null }; hasSession?: boolean }} opts
+   * @returns {AppSupabaseClient}
+   */
+  const makeClient = ({ sessionError = null, profileResult, hasSession = true }) =>
+    /** @type {AppSupabaseClient} */ (/** @type {unknown} */ ({
+      auth: {
+        async getSession() {
+          return {
+            data: { session: hasSession ? { user: fakeUser } : null },
+            error: sessionError,
+          };
+        },
+        onAuthStateChange() {
+          return { data: { subscription: { unsubscribe() {} } } };
+        },
+      },
+      from() {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async single() {
+                    return profileResult;
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    }));
+
+  const sessionErrorAuth = createAuthService({
+    supabaseClient: makeClient({ sessionError: { message: 'network unavailable' } }),
+  });
+  assert.equal((await sessionErrorAuth.getCurrentSessionResult())?.status, 'error');
+  assert.equal(await sessionErrorAuth.getCurrentSession(), null);
+
+  const profileErrorAuth = createAuthService({
+    supabaseClient: makeClient({
+      profileResult: { data: null, error: { message: 'Internal Error' } },
+    }),
+  });
+  assert.equal((await profileErrorAuth.getCurrentSessionResult())?.status, 'error');
+
+  const missingProfileAuth = createAuthService({
+    supabaseClient: makeClient({
+      profileResult: { data: null, error: { code: 'PGRST116', message: 'No rows' } },
+    }),
+  });
+  assert.equal((await missingProfileAuth.getCurrentSessionResult())?.status, 'signed_out');
+
+  const signedOutAuth = createAuthService({
+    supabaseClient: makeClient({ hasSession: false }),
+  });
+  assert.equal((await signedOutAuth.getCurrentSessionResult())?.status, 'signed_out');
+});
+
+test('SEC-14: transient verification failure keeps the learner signed in and coalesces concurrent checks', async () => {
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  await auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
+
+  resetLocation('/dashboard');
+  const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
+  await ctrl.ready;
+  assert.ok(rootEl.innerHTML.includes('1. Learning'));
+
+  let checks = 0;
+  auth.getCurrentSessionResult = async () => {
+    checks += 1;
+    return { status: 'error', session: null, error: new Error('network unavailable') };
+  };
+
+  await Promise.all([
+    ctrl.verifyActiveSession(),
+    ctrl.verifyActiveSession(),
+    ctrl.verifyActiveSession(),
+  ]);
+
+  // One coalesced verification: initial attempt + single retry.
+  assert.equal(checks, 2);
+  assert.equal(window.location.pathname, '/dashboard');
+  assert.ok(rootEl.innerHTML.includes('1. Learning'));
+  assert.ok(document.body.textContent.includes('could not verify your session'));
+  assert.ok(!document.body.textContent.includes('session ended'));
+});
+
+test('SEC-14: genuine sign-out discovered on verification redirects with honest wording', async () => {
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  await auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
+
+  resetLocation('/dashboard');
+  const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
+  await ctrl.ready;
+  assert.ok(rootEl.innerHTML.includes('1. Learning'));
+
+  auth.getCurrentSessionResult = async () => ({
+    status: 'signed_out',
+    session: null,
+    error: null,
+  });
+  auth.getCurrentSession = async () => null;
+
+  await ctrl.verifyActiveSession();
+  await flushMicrotasks();
+
+  assert.equal(window.location.pathname, '/login');
+  assert.ok(document.body.textContent.includes('Your session ended. Please sign in again.'));
+  assert.ok(!document.body.textContent.includes('another tab'));
+});
+
+test('SEC-14: normal sign-out uses explicit local scope', async () => {
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  await auth.signIn({ email: LEARNER_EMAIL, password: LEARNER_PASS });
+
+  const originalSignOut = client.auth.signOut.bind(client.auth);
+  /** @type {unknown[]} */
+  const signOutArgs = [];
+  client.auth.signOut = async (options) => {
+    signOutArgs.push(options);
+    return originalSignOut(options);
+  };
+
+  await auth.signOut();
+  assert.deepEqual(signOutArgs, [{ scope: 'local' }]);
+  assert.equal(await auth.getCurrentSession(), null);
+});
