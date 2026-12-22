@@ -15,6 +15,10 @@ import {
 import { showToast } from '../../components/Toast.js';
 import { openForgotPasswordModal } from '../../components/ForgotPasswordModal.js';
 import { escapeHtml } from '../../lib/formatters.js';
+import {
+  bindTurnstileToSubmit,
+  renderTurnstileField,
+} from '../../lib/turnstile.js';
 
 const EYE_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>`;
 const EYE_OFF_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>`;
@@ -183,6 +187,8 @@ export function renderLoginPage({ navigate, auth = null }) {
               errorKey: 'password',
             })}
 
+            ${renderTurnstileField({ id: 'login-turnstile' })}
+
             <div class="field-error" id="login-form-error" role="alert"></div>
 
             <button type="submit" class="btn btn-primary" id="login-submit">Sign in</button>
@@ -213,6 +219,11 @@ export function renderLoginPage({ navigate, auth = null }) {
       const submitBtn = /** @type {HTMLButtonElement | null} */ (root.querySelector('#login-submit'));
       const formErr = root.querySelector('#login-form-error');
       const forgotBtn = root.querySelector('#open-forgot-password-btn');
+      const captcha = bindTurnstileToSubmit({
+        container: /** @type {HTMLElement | null} */ (root.querySelector('#login-turnstile')),
+        submitBtn,
+        action: 'login',
+      });
 
       forgotBtn?.addEventListener('click', () => {
         const emailInput = /** @type {HTMLInputElement | null} */ (root.querySelector('#login-email'));
@@ -243,7 +254,10 @@ export function renderLoginPage({ navigate, auth = null }) {
           submitBtn.textContent = 'Signing in…';
         }
         try {
-          const session = await doSignIn(payload);
+          const session = await doSignIn({
+            ...payload,
+            captchaToken: captcha.getToken() || undefined,
+          });
           showToast('Signed in successfully.', 'success');
           navigate(session?.user?.role === 'admin' ? '/admin' : '/dashboard');
         } catch (err) {
@@ -254,6 +268,7 @@ export function renderLoginPage({ navigate, auth = null }) {
             submitBtn.disabled = false;
             submitBtn.textContent = 'Sign in';
           }
+          captcha.reset();
         }
       });
     },
@@ -315,6 +330,8 @@ export function renderSignupPage({ navigate, auth = null }) {
               errorKey: 'confirmPassword',
             })}
 
+            ${renderTurnstileField({ id: 'signup-turnstile' })}
+
             <div class="field-error" id="signup-form-error" role="alert"></div>
 
             <button type="submit" class="btn btn-primary" id="signup-submit">Create account</button>
@@ -343,6 +360,11 @@ export function renderSignupPage({ navigate, auth = null }) {
       const form = /** @type {HTMLFormElement | null} */ (root.querySelector('#signup-form'));
       const submitBtn = /** @type {HTMLButtonElement | null} */ (root.querySelector('#signup-submit'));
       const formErr = root.querySelector('#signup-form-error');
+      const captcha = bindTurnstileToSubmit({
+        container: /** @type {HTMLElement | null} */ (root.querySelector('#signup-turnstile')),
+        submitBtn,
+        action: 'signup',
+      });
 
       form?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -368,7 +390,10 @@ export function renderSignupPage({ navigate, auth = null }) {
           submitBtn.textContent = 'Creating account…';
         }
         try {
-          const session = await doSignUp(payload);
+          const session = await doSignUp({
+            ...payload,
+            captchaToken: captcha.getToken() || undefined,
+          });
           showToast('Account created.', 'success');
           navigate(session?.user?.role === 'admin' ? '/admin' : '/dashboard');
         } catch (err) {
@@ -380,6 +405,7 @@ export function renderSignupPage({ navigate, auth = null }) {
             submitBtn.disabled = false;
             submitBtn.textContent = 'Create account';
           }
+          captcha.reset();
         }
       });
     },
@@ -408,6 +434,8 @@ export function renderForgotPasswordPage({ auth = null } = {}) {
               <div class="field-error" data-error-for="email"></div>
             </div>
 
+            ${renderTurnstileField({ id: 'reset-turnstile' })}
+
             <div id="reset-feedback" style="font-size:14px;" role="status" aria-live="polite"></div>
 
             <button type="submit" class="btn btn-primary" id="reset-submit">Send reset link</button>
@@ -424,6 +452,11 @@ export function renderForgotPasswordPage({ auth = null } = {}) {
       const form = /** @type {HTMLFormElement | null} */ (root.querySelector('#reset-form'));
       const submitBtn = /** @type {HTMLButtonElement | null} */ (root.querySelector('#reset-submit'));
       const feedback = /** @type {HTMLElement | null} */ (root.querySelector('#reset-feedback'));
+      const captcha = bindTurnstileToSubmit({
+        container: /** @type {HTMLElement | null} */ (root.querySelector('#reset-turnstile')),
+        submitBtn,
+        action: 'password_reset',
+      });
 
       form?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -438,7 +471,9 @@ export function renderForgotPasswordPage({ auth = null } = {}) {
           submitBtn.textContent = 'Sending…';
         }
         try {
-          const res = await doRecover(email);
+          const res = await doRecover(email, {
+            captchaToken: captcha.getToken() || undefined,
+          });
           if (feedback) {
             feedback.style.color = 'var(--color-green)';
             feedback.textContent = res.note || 'Reset instructions sent. Check your inbox.';
@@ -455,6 +490,7 @@ export function renderForgotPasswordPage({ auth = null } = {}) {
             submitBtn.disabled = false;
             submitBtn.textContent = 'Send reset link';
           }
+          captcha.reset();
         }
       });
     },

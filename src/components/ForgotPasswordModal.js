@@ -4,6 +4,10 @@ import { recoverPassword } from '../lib/repositories/authRepository.js';
 import { validateForgotPasswordForm } from '../lib/validators.js';
 import { escapeHtml } from '../lib/formatters.js';
 import { icon } from '../lib/icons.js';
+import {
+  bindTurnstileToSubmit,
+  renderTurnstileField,
+} from '../lib/turnstile.js';
 
 /**
  * @param {HTMLInputElement | null} inputEl
@@ -50,6 +54,8 @@ export function renderForgotPasswordFormBody(initialEmail = '') {
         <div class="field-error" id="forgot-modal-email-error" data-error-for="email" role="alert"></div>
       </div>
 
+      ${renderTurnstileField({ id: 'forgot-modal-turnstile' })}
+
       <div class="field-error" id="forgot-modal-form-error" role="alert"></div>
 
       <div class="modal-actions-row">
@@ -89,8 +95,8 @@ export function renderForgotPasswordSuccessBody({ email, note = '' }) {
 
 /**
  * @typedef {Object} RecoveryAuthAdapter
- * @property {(email: string) => Promise<{ sent?: boolean, email?: string, note?: string }>} [recoverPassword]
- * @property {(email: string) => Promise<{ sent?: boolean, email?: string, note?: string }>} [requestPasswordReset]
+ * @property {(email: string, opts?: { captchaToken?: string }) => Promise<{ sent?: boolean, email?: string, note?: string }>} [recoverPassword]
+ * @property {(email: string, opts?: { captchaToken?: string }) => Promise<{ sent?: boolean, email?: string, note?: string }>} [requestPasswordReset]
  */
 
 /**
@@ -132,6 +138,13 @@ export function openForgotPasswordModal({
     );
 
     let submitting = false;
+    const captcha = bindTurnstileToSubmit({
+      container: /** @type {HTMLElement | null} */ (
+        bodyEl.querySelector('#forgot-modal-turnstile')
+      ),
+      submitBtn,
+      action: 'password_reset',
+    });
 
     emailInput?.focus?.();
 
@@ -176,9 +189,12 @@ export function openForgotPasswordModal({
       }
 
       try {
-        const res = await doRecover(rawEmail);
+        const res = await doRecover(rawEmail, {
+          captchaToken: captcha.getToken() || undefined,
+        });
         showToast('Password reset instructions sent.', 'success');
 
+        captcha.destroy();
         bodyEl.innerHTML = renderForgotPasswordSuccessBody({
           email: rawEmail,
           note: res?.note || '',
@@ -217,6 +233,9 @@ export function openForgotPasswordModal({
         }
       } finally {
         submitting = false;
+        if (bodyEl.querySelector('#forgot-password-modal-form')) {
+          captcha.reset();
+        }
       }
     });
   }
