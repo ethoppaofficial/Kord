@@ -253,13 +253,34 @@ export async function renderQuizPage({ params, session, navigate, rerender, supa
   }
 
   const quiz = await getQuizForLearner(targetQuizId, { userId, client: supabaseClient });
-  if (!quiz || (courseCtx?.status === 'ok' && quiz.courseId !== courseCtx.course.id)) {
+  if (!quiz) {
+    // SEC-03: a gated quiz row is absent. That means locked / not enrolled /
+    // paused / unpublished — never present it as simply "not found", and
+    // never reveal its title or course from the gated row.
+    return {
+      html:
+        renderErrorState({
+          title: courseCtx ? 'Assessment locked' : 'Enroll to unlock this assessment',
+          message: courseCtx
+            ? 'This assessment unlocks as you progress through the course and earlier required assignments are approved. If you paused your enrolment, resume the course first.'
+            : 'This assessment is part of a course. Sign in and enroll in its course, then progress through the lessons to unlock it.',
+        }) +
+        `<div style="margin-top:12px; text-align:center; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+          ${
+            courseCtx?.status === 'ok'
+              ? `<a href="/courses/${escapeHtml(courseCtx.course.slug)}" data-link class="btn btn-primary btn-sm">Return to course</a>`
+              : `<a href="/explore" data-link class="btn btn-primary btn-sm">Explore skills &amp; courses</a>
+                 <a href="/login" data-link class="btn btn-secondary btn-sm">Sign in</a>`
+          }
+        </div>`,
+      bind() {},
+    };
+  }
+  if (courseCtx?.status === 'ok' && quiz.courseId !== courseCtx.course.id) {
     return {
       html: renderErrorState({
         title: 'Assessment not found',
-        message: courseCtx
-          ? 'This assessment does not belong to the requested course or is currently unpublished.'
-          : 'We could not locate this published assessment.',
+        message: 'This assessment does not belong to the requested course or is currently unpublished.',
       }),
       bind() {},
     };

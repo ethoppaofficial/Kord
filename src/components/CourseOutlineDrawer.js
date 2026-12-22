@@ -89,6 +89,11 @@ export function renderCourseOutlineDrawer({
               const pp = phaseProgressById[phase.id];
               const isPhaseActive = phase.id === activePhaseId;
               const phaseUrl = `/courses/${course.slug}/phases/${phase.id}`;
+              // SEC-03: locked lessons are absent rows. Show a counts-only
+              // placeholder (never titles) for the gated remainder.
+              const phaseLessonTotal =
+                phase.contentCounts?.lessons ?? pp?.totalLessons ?? (phase.lessons || []).length;
+              const lockedLessonCount = Math.max(0, phaseLessonTotal - (phase.lessons || []).length);
               return `
                 <div class="drawer-phase-group ${isPhaseActive ? 'is-active-phase' : ''}">
                   <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px;">
@@ -118,6 +123,14 @@ export function renderCourseOutlineDrawer({
                         `;
                       })
                       .join('')}
+                    ${
+                      lockedLessonCount > 0
+                        ? `<span class="drawer-lesson-link is-locked" aria-disabled="true">
+                            <span style="color:var(--color-text-muted);">${lockedLessonCount} locked ${lockedLessonCount === 1 ? 'lesson' : 'lessons'}</span>
+                            <span style="flex-shrink:0; font-size:11.5px; font-weight:600; color:var(--color-amber);">Locked</span>
+                          </span>`
+                        : ''
+                    }
                   </div>
                 </div>
               `;
@@ -125,7 +138,10 @@ export function renderCourseOutlineDrawer({
             .join('')}
 
           ${
-            assessments.length > 0 || challenges.length > 0
+            assessments.length > 0 ||
+            challenges.length > 0 ||
+            (course.contentCounts?.quizzes || 0) > assessments.length ||
+            (course.contentCounts?.challenges || 0) > challenges.length
               ? `
             <div class="drawer-phase-group">
               <div style="font-size:12.5px; font-weight:700; color:var(--color-navy); margin-bottom:8px;">Assessments &amp; Capstone</div>
@@ -150,6 +166,15 @@ export function renderCourseOutlineDrawer({
                 `
                   )
                   .join('')}
+                ${
+                  (course.contentCounts?.quizzes || 0) > assessments.length ||
+                  (course.contentCounts?.challenges || 0) > challenges.length
+                    ? `<span class="drawer-lesson-link is-locked" aria-disabled="true">
+                        <span style="color:var(--color-text-muted);">More assessments &amp; challenges unlock as you progress</span>
+                        <span style="flex-shrink:0; font-size:11.5px; font-weight:600; color:var(--color-amber);">Locked</span>
+                      </span>`
+                    : ''
+                }
               </div>
             </div>
           `

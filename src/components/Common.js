@@ -168,11 +168,21 @@ export function renderSkillCard(
  * }} [opts]
  */
 export function renderCourseCard(course, { progress = null, enrollment = null, index = 0 } = {}) {
-  const phaseCount = (course.phases || []).length;
-  const lessonCount = (course.phases || []).reduce(
+  // SEC-03: lesson rows are gated, so visible lessons are only the unlocked
+  // subset. Use counts-only totals; if unavailable, say lessons unlock on
+  // enrolment instead of claiming the course has 0 lessons.
+  const phaseCount = course.contentCounts?.phases ?? (course.phases || []).length;
+  const visibleLessonCount = (course.phases || []).reduce(
     (sum, p) => sum + (p.lessons || []).length,
     0
   );
+  const lessonCount = course.contentCounts?.lessons ?? progress?.totalLessons ?? visibleLessonCount;
+  const lessonLabel =
+    lessonCount > 0
+      ? `${lessonCount} ${lessonCount === 1 ? 'lesson' : 'lessons'}`
+      : phaseCount > 0
+        ? 'Lessons unlock on enrolment'
+        : '0 lessons';
   const pct = progress ? Number(progress.progressPercent ?? progress.percent ?? 0) : 0;
   const totalLessons = progress?.requiredLessonsCount ?? progress?.totalLessons ?? lessonCount;
   const completedLessons = progress?.completedLessonsCount ?? 0;
@@ -205,7 +215,7 @@ export function renderCourseCard(course, { progress = null, enrollment = null, i
             <span class="meta-sep" aria-hidden="true">·</span>
             <span class="mono-num">${escapeHtml(durationLabel)}</span>
             <span class="meta-sep" aria-hidden="true">·</span>
-            <span class="mono-num">${phaseCount} modules · ${lessonCount} lessons</span>
+            <span class="mono-num">${phaseCount} modules · ${lessonLabel}</span>
           </div>
           <h3 style="font-size:1.12rem;">
             <a href="/courses/${escapeHtml(course.slug)}" data-link style="color:var(--color-navy);">

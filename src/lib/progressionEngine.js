@@ -150,6 +150,7 @@ export function computeLessonLockState({
  *   lessonAssignments?: import('../types/kord.d.ts').LessonAssignment[];
  *   lessonAssignmentSubmissions?: import('../types/kord.d.ts').LessonAssignmentSubmission[];
  *   enrollment?: import('../types/kord.d.ts').CourseEnrollment | null;
+ *   contentCounts?: import('../types/kord.d.ts').PhaseContentCounts | null;
  * }} params
  * @returns {import('../types/kord.d.ts').PhaseProgressSummary}
  */
@@ -164,7 +165,14 @@ export function computePhaseProgress({
   lessonAssignments = [],
   lessonAssignmentSubmissions = [],
   enrollment = null,
+  contentCounts = null,
 }) {
+  // SEC-03: gated rows are absent, so visible rows are only the unlocked
+  // subset. Counts-only totals (when provided) are the real denominators;
+  // without them we fall back to visible rows exactly as before.
+  const counts = contentCounts || phase?.contentCounts || null;
+  const countOr = (/** @type {number | null | undefined} */ value, /** @type {number} */ visible) =>
+    value === null || value === undefined ? visible : Math.max(visible, Number(value) || 0);
   const orderedLessons = (phase?.lessons || [])
     .filter((l) => l.publicationStatus !== 'draft' && l.publicationStatus !== 'archived')
     .slice()
@@ -238,12 +246,20 @@ export function computePhaseProgress({
     approvedAssignmentIds.has(a.id)
   ).length;
 
+  const totalLessonsCount = countOr(counts?.lessons, orderedLessons.length);
+  const requiredLessonsCount = countOr(counts?.lessons, requiredLessons.length);
+  const totalActivitiesCount = countOr(counts?.activities, orderedActivities.length);
+  const requiredActivitiesCount = countOr(counts?.activities, requiredActivities.length);
+  const assessmentsCount = countOr(counts?.quizzes, phaseAssessments.length);
+  const requiredAssignmentsCount = countOr(counts?.assignments, phaseRequiredAssignments.length);
+  const challengesCount = countOr(counts?.challenges, phaseChallenges.length);
+
   const totalUnits =
-    requiredLessons.length +
-    requiredActivities.length +
-    phaseAssessments.length +
-    phaseRequiredAssignments.length +
-    phaseChallenges.length;
+    requiredLessonsCount +
+    requiredActivitiesCount +
+    assessmentsCount +
+    requiredAssignmentsCount +
+    challengesCount;
   const doneUnits =
     completedLessonsCount +
     completedActivitiesCount +
@@ -254,25 +270,25 @@ export function computePhaseProgress({
 
   const isCompleted =
     totalUnits > 0 &&
-    completedLessonsCount >= requiredLessons.length &&
-    completedActivitiesCount >= requiredActivities.length &&
-    passedAssessmentsCount >= phaseAssessments.length &&
-    approvedLessonAssignmentsCount >= phaseRequiredAssignments.length &&
-    approvedChallengesCount >= phaseChallenges.length;
+    completedLessonsCount >= requiredLessonsCount &&
+    completedActivitiesCount >= requiredActivitiesCount &&
+    passedAssessmentsCount >= assessmentsCount &&
+    approvedLessonAssignmentsCount >= requiredAssignmentsCount &&
+    approvedChallengesCount >= challengesCount;
 
   return {
     phaseId: phase?.id || null,
-    totalLessons: orderedLessons.length,
-    requiredLessonsCount: requiredLessons.length,
+    totalLessons: totalLessonsCount,
+    requiredLessonsCount,
     completedLessonsCount,
-    totalActivities: orderedActivities.length,
-    requiredActivitiesCount: requiredActivities.length,
+    totalActivities: totalActivitiesCount,
+    requiredActivitiesCount,
     completedActivitiesCount,
-    assessmentsCount: phaseAssessments.length,
+    assessmentsCount,
     passedAssessmentsCount,
-    requiredLessonAssignmentsCount: phaseRequiredAssignments.length,
+    requiredLessonAssignmentsCount: requiredAssignmentsCount,
     approvedLessonAssignmentsCount,
-    challengesCount: phaseChallenges.length,
+    challengesCount,
     approvedChallengesCount,
     totalLessonsMinutes,
     completedLessonsMinutes,
@@ -294,6 +310,7 @@ export function computePhaseProgress({
  *   lessonAssignments?: import('../types/kord.d.ts').LessonAssignment[];
  *   lessonAssignmentSubmissions?: import('../types/kord.d.ts').LessonAssignmentSubmission[];
  *   enrollment?: import('../types/kord.d.ts').CourseEnrollment | null;
+ *   contentCounts?: import('../types/kord.d.ts').CourseContentCounts | null;
  * }} params
  * @returns {import('../types/kord.d.ts').CourseProgressSummary}
  */
@@ -308,7 +325,14 @@ export function computeCourseProgress({
   lessonAssignments = [],
   lessonAssignmentSubmissions = [],
   enrollment = null,
+  contentCounts = null,
 }) {
+  // SEC-03: denominators come from counts-only totals when available, so an
+  // enrolled learner's unlocked subset can never read as 100%/completed and a
+  // non-enrolled learner sees real totals instead of 0/0.
+  const counts = contentCounts || course?.contentCounts || null;
+  const countOr = (/** @type {number | null | undefined} */ value, /** @type {number} */ visible) =>
+    value === null || value === undefined ? visible : Math.max(visible, Number(value) || 0);
   const phases = (course?.phases || [])
     .filter((p) => p.publicationStatus !== 'draft' && p.publicationStatus !== 'archived')
     .slice()
@@ -355,6 +379,7 @@ export function computeCourseProgress({
       lessonAssignments,
       lessonAssignmentSubmissions,
       enrollment,
+      contentCounts: counts?.perPhase?.[p.id] || p.contentCounts || null,
     });
     phaseProgressById[p.id] = pp;
     if (pp.isCompleted) completedPhasesCount += 1;
@@ -364,7 +389,17 @@ export function computeCourseProgress({
   const completedSet = new Set(
     lessonProgress.filter((lp) => lp.completed).map((lp) => lp.lessonId || lp.activityId)
   );
-  const doneLessonsCount = requiredLessons.filter((l) => completedSet.has(l.id)).length;
+  // Own progress rows remain readable even when the lesson row is gated
+  // (paused/archived history), so count them as evidence too.
+  const evidenceDoneLessons = new Set(
+    lessonProgress
+      .filter((lp) => lp.completed && (!lp.courseId || lp.courseId === course.id) && lp.lessonId)
+      .map((lp) => lp.lessonId)
+  ).size;
+  const rawDoneLessonsCount = Math.max(
+    requiredLessons.filter((l) => completedSet.has(l.id)).length,
+    counts ? evidenceDoneLessons : 0
+  );
 
   const allActivities = phases.flatMap((p) =>
     (p.activities || []).slice().sort((a, b) => Number(a.position || 0) - Number(b.position || 0))
@@ -373,9 +408,22 @@ export function computeCourseProgress({
   const completedActSet = new Set(
     activityProgress.filter((ap) => ap.completed).map((ap) => ap.activityId)
   );
-  const doneActivitiesCount = requiredActivities.filter((a) => completedActSet.has(a.id)).length;
+  const evidenceDoneActivities = new Set(
+    activityProgress
+      .filter((ap) => ap.completed && (!ap.courseId || ap.courseId === course.id) && ap.activityId)
+      .map((ap) => ap.activityId)
+  ).size;
+  const rawDoneActivitiesCount = Math.max(
+    requiredActivities.filter((a) => completedActSet.has(a.id)).length,
+    counts ? evidenceDoneActivities : 0
+  );
 
-  const totalLessonMinutes = allLessons.reduce((sum, l) => sum + Number(l.estMinutes || 20), 0);
+  const visibleLessonMinutes = allLessons.reduce((sum, l) => sum + Number(l.estMinutes || 20), 0);
+  const totalLessonsForMinutes = countOr(counts?.lessons, allLessons.length);
+  const totalLessonMinutes =
+    totalLessonsForMinutes > allLessons.length && allLessons.length > 0
+      ? Math.round((visibleLessonMinutes / allLessons.length) * totalLessonsForMinutes)
+      : visibleLessonMinutes;
   const completedLessonMinutes = allLessons
     .filter((l) => completedSet.has(l.id))
     .reduce((sum, l) => {
@@ -384,7 +432,7 @@ export function computeCourseProgress({
     }, 0);
   const remainingMinutes = Math.max(0, totalLessonMinutes - completedLessonMinutes);
 
-  const passedAssessmentsCount = courseAssessments.filter((q) => {
+  const visiblePassedAssessmentsCount = courseAssessments.filter((q) => {
     const hasPassThreshold =
       q.passPercent !== null && q.passPercent !== undefined && String(q.passPercent).trim() !== '';
     return quizAttempts.some(
@@ -394,13 +442,34 @@ export function computeCourseProgress({
         (hasPassThreshold ? Boolean(a.passed) : a.passed === true || a.passed === null)
     );
   }).length;
+  const evidencePassedAssessments = new Set(
+    quizAttempts
+      .filter(
+        (a) =>
+          a.passed === true &&
+          a.reviewStatus !== 'pending_review' &&
+          (!a.courseId || a.courseId === course.id)
+      )
+      .map((a) => a.quizId)
+  ).size;
+  const rawPassedAssessmentsCount = Math.max(
+    visiblePassedAssessmentsCount,
+    counts ? evidencePassedAssessments : 0
+  );
 
-  const submittedChallengesCount = requiredCourseChallenges.filter((c) =>
-    submissions.some((s) => s.challengeId === c.id)
-  ).length;
-  const approvedChallengesCount = requiredCourseChallenges.filter((c) =>
-    submissions.some((s) => s.challengeId === c.id && s.status === 'approved')
-  ).length;
+  const courseSubmissions = submissions.filter((s) => !s.courseId || s.courseId === course.id);
+  const rawSubmittedChallengesCount = Math.max(
+    requiredCourseChallenges.filter((c) => submissions.some((s) => s.challengeId === c.id)).length,
+    counts ? new Set(courseSubmissions.map((s) => s.challengeId)).size : 0
+  );
+  const rawApprovedChallengesCount = Math.max(
+    requiredCourseChallenges.filter((c) =>
+      submissions.some((s) => s.challengeId === c.id && s.status === 'approved')
+    ).length,
+    counts
+      ? new Set(courseSubmissions.filter((s) => s.status === 'approved').map((s) => s.challengeId)).size
+      : 0
+  );
 
   const rules = course?.completionRules || {
     requireAllRequiredLessons: true,
@@ -422,32 +491,52 @@ export function computeCourseProgress({
       .filter((s) => s.status === 'approved')
       .map((s) => s.assignmentId)
   );
-  const approvedLessonAssignmentsCount = requiredCourseAssignments.filter((a) =>
-    approvedAssignmentIds.has(a.id)
-  ).length;
+  const rawApprovedLessonAssignmentsCount = Math.max(
+    requiredCourseAssignments.filter((a) => approvedAssignmentIds.has(a.id)).length,
+    counts ? approvedAssignmentIds.size : 0
+  );
 
-  const lessonsOk = !rules.requireAllRequiredLessons || doneLessonsCount >= requiredLessons.length;
-  const activitiesOk = rules.requireAllActivities === false || doneActivitiesCount >= requiredActivities.length;
-  const assessmentsOk = !rules.requireAllAssessments || passedAssessmentsCount >= courseAssessments.length;
-  const assignmentsOk = approvedLessonAssignmentsCount >= requiredCourseAssignments.length;
+  const totalLessonsCount = countOr(counts?.lessons, allLessons.length);
+  const requiredLessonsCount = countOr(counts?.lessons, requiredLessons.length);
+  const totalActivitiesCount = countOr(counts?.activities, allActivities.length);
+  const requiredActivitiesCount = countOr(counts?.activities, requiredActivities.length);
+  const assessmentsCount = countOr(counts?.quizzes, courseAssessments.length);
+  const requiredAssignmentsCount = countOr(counts?.assignments, requiredCourseAssignments.length);
+  const challengesCount = countOr(counts?.challenges, requiredCourseChallenges.length);
+  const totalPhasesCount = countOr(counts?.phases, phases.length);
+
+  const doneLessonsCount = Math.min(rawDoneLessonsCount, requiredLessonsCount || rawDoneLessonsCount);
+  const doneActivitiesCount = Math.min(rawDoneActivitiesCount, requiredActivitiesCount || rawDoneActivitiesCount);
+  const passedAssessmentsCount = Math.min(rawPassedAssessmentsCount, assessmentsCount || rawPassedAssessmentsCount);
+  const submittedChallengesCount = Math.min(rawSubmittedChallengesCount, challengesCount || rawSubmittedChallengesCount);
+  const approvedChallengesCount = Math.min(rawApprovedChallengesCount, challengesCount || rawApprovedChallengesCount);
+  const approvedLessonAssignmentsCount = Math.min(
+    rawApprovedLessonAssignmentsCount,
+    requiredAssignmentsCount || rawApprovedLessonAssignmentsCount
+  );
+
+  const lessonsOk = !rules.requireAllRequiredLessons || doneLessonsCount >= requiredLessonsCount;
+  const activitiesOk = rules.requireAllActivities === false || doneActivitiesCount >= requiredActivitiesCount;
+  const assessmentsOk = !rules.requireAllAssessments || passedAssessmentsCount >= assessmentsCount;
+  const assignmentsOk = approvedLessonAssignmentsCount >= requiredAssignmentsCount;
   const challengesSubmittedOk =
-    rules.requireChallengeSubmission === false || submittedChallengesCount >= requiredCourseChallenges.length;
+    rules.requireChallengeSubmission === false || submittedChallengesCount >= challengesCount;
   const challengesApprovedOk =
-    !rules.requireChallengeApproval || approvedChallengesCount >= requiredCourseChallenges.length;
+    !rules.requireChallengeApproval || approvedChallengesCount >= challengesCount;
 
   const hasContent =
-    requiredLessons.length > 0 ||
-    requiredActivities.length > 0 ||
-    courseAssessments.length > 0 ||
-    requiredCourseAssignments.length > 0 ||
-    requiredCourseChallenges.length > 0;
+    requiredLessonsCount > 0 ||
+    requiredActivitiesCount > 0 ||
+    assessmentsCount > 0 ||
+    requiredAssignmentsCount > 0 ||
+    challengesCount > 0;
 
   const totalUnits =
-    requiredLessons.length +
-    requiredActivities.length +
-    courseAssessments.length +
-    requiredCourseAssignments.length +
-    requiredCourseChallenges.length;
+    requiredLessonsCount +
+    requiredActivitiesCount +
+    assessmentsCount +
+    requiredAssignmentsCount +
+    challengesCount;
   const doneUnits =
     doneLessonsCount +
     doneActivitiesCount +
@@ -457,13 +546,12 @@ export function computeCourseProgress({
   const progressPercent = totalUnits > 0 ? Math.min(100, Math.round((doneUnits / totalUnits) * 100)) : 0;
 
   const instructionalDone = hasContent && lessonsOk && activitiesOk && assessmentsOk && assignmentsOk;
-  const practicalApproved =
-    requiredCourseChallenges.length > 0 && approvedChallengesCount >= requiredCourseChallenges.length;
+  const practicalApproved = challengesCount > 0 && approvedChallengesCount >= challengesCount;
 
   /** @type {import('../types/kord.d.ts').CourseCompletionState} */
   let completionState = 'in_progress';
   if (instructionalDone) {
-    if (rules.requireChallengeApproval && requiredCourseChallenges.length > 0) {
+    if (rules.requireChallengeApproval && challengesCount > 0) {
       completionState = practicalApproved ? 'completed_verified' : 'awaiting_practical_assessment';
     } else if (challengesSubmittedOk) {
       completionState = practicalApproved ? 'completed_verified' : 'completed';
@@ -480,20 +568,20 @@ export function computeCourseProgress({
   });
 
   return {
-    totalLessons: allLessons.length,
-    requiredLessonsCount: requiredLessons.length,
+    totalLessons: totalLessonsCount,
+    requiredLessonsCount,
     completedLessonsCount: doneLessonsCount,
-    totalActivities: allActivities.length,
-    requiredActivitiesCount: requiredActivities.length,
+    totalActivities: totalActivitiesCount,
+    requiredActivitiesCount,
     completedActivitiesCount: doneActivitiesCount,
-    totalPhasesCount: phases.length,
+    totalPhasesCount,
     completedPhasesCount,
     phaseProgressById,
-    assessmentsCount: courseAssessments.length,
+    assessmentsCount,
     passedAssessmentsCount,
-    requiredLessonAssignmentsCount: requiredCourseAssignments.length,
+    requiredLessonAssignmentsCount: requiredAssignmentsCount,
     approvedLessonAssignmentsCount,
-    challengesCount: requiredCourseChallenges.length,
+    challengesCount,
     submittedChallengesCount,
     approvedChallengesCount,
     progressPercent,

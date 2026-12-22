@@ -4,6 +4,7 @@ import {
   getLessonProgress,
   getActivityProgress,
   enrollInCourse,
+  setCourseEnrollmentStatus,
 } from './repositories/progressRepository.js';
 import { getQuizAttempts } from './repositories/quizRepository.js';
 import { getUserSubmissions } from './repositories/submissionRepository.js';
@@ -70,20 +71,32 @@ export async function resolveCourseHierarchy({
 
   const allLessonIds = orderedPhases.flatMap((p) => (p.lessons || []).map((l) => l.id));
 
-  const [enrollments, lessonProgress, activityProgress, submissions, lessonAssignments, lessonAssignmentSubmissions] =
+  // SEC-03: decide enrolment before fetching gated content/progress, so a
+  // non-enrolled or paused learner gets the enrol/reactivate guard rather
+  // than empty content that looks like "not found". Paused enrolments have
+  // no substantive content access in the DB (mirrors can_access_lesson);
+  // archived-course history remains readable, so paused is allowed there.
+  const enrollments = userId ? await getCourseEnrollments(userId, client) : [];
+  const enrollment = enrollments.find((e) => e.courseId === course.id) || null;
+  if (requireEnrollment && !enrollment) {
+    return { status: /** @type {const} */ ('enrollment_required'), course };
+  }
+  if (
+    requireEnrollment &&
+    enrollment?.status === 'paused' &&
+    course.publicationStatus !== 'archived'
+  ) {
+    return { status: /** @type {const} */ ('enrollment_paused'), course, enrollment };
+  }
+
+  const [lessonProgress, activityProgress, submissions, lessonAssignments, lessonAssignmentSubmissions] =
     await Promise.all([
-      userId ? getCourseEnrollments(userId, client) : Promise.resolve([]),
       userId ? getLessonProgress(userId, course.id, client) : Promise.resolve([]),
       userId ? getActivityProgress(userId, course.id, client) : Promise.resolve([]),
       userId ? getUserSubmissions(userId, null, client) : Promise.resolve([]),
       getCourseLessonAssignments(allLessonIds, { includeDrafts, client }),
       userId ? getLearnerCourseAssignmentSubmissions(course.id, userId, client) : Promise.resolve([]),
     ]);
-
-  const enrollment = enrollments.find((e) => e.courseId === course.id) || null;
-  if (requireEnrollment && !enrollment) {
-    return { status: /** @type {const} */ ('enrollment_required'), course };
-  }
 
   const assessments = course.assessments || [];
   const challenges = course.challenges || [];
@@ -173,18 +186,33 @@ export async function resolveCourseHierarchy({
       };
     }
     const belongsToPhase = phase.lessons.some((l) => l.id === lessonId);
-    if (!belongsToPhase) {
-      return {
-        status: /** @type {const} */ ('invalid_lesson'),
-        course: normalizedCourse,
-        phase,
-        enrollment,
-        courseProgress,
-      };
-    }
     if (userId && requireEnrollment) {
+      // SEC-03: a locked lesson row is absent, not flagged. Ask the
+      // authoritative gate before declaring the lesson invalid, so deep
+      // links to locked lessons render the locked guard, not "not found".
+      // Only a gate answer that says the lesson does not exist (or an
+      // allowed lesson that still is not in this phase) is invalid_lesson.
       lessonAccess = await canAccessLesson(lessonId, client);
       if (!lessonAccess.allowed) {
+        const reason = String(lessonAccess.reason || '');
+        if (/not[_ ]?found|does not exist|invalid/i.test(reason) && !lessonAccess.blockingLessonId) {
+          return {
+            status: /** @type {const} */ ('invalid_lesson'),
+            course: normalizedCourse,
+            phase,
+            enrollment,
+            courseProgress,
+          };
+        }
+        if (/paused/i.test(reason) && course.publicationStatus !== 'archived') {
+          return {
+            status: /** @type {const} */ ('enrollment_paused'),
+            course: normalizedCourse,
+            phase,
+            enrollment,
+            courseProgress,
+          };
+        }
         return {
           status: /** @type {const} */ ('lesson_locked'),
           course: normalizedCourse,
@@ -200,6 +228,15 @@ export async function resolveCourseHierarchy({
           reason: lessonAccess.reason,
         };
       }
+    }
+    if (!belongsToPhase) {
+      return {
+        status: /** @type {const} */ ('invalid_lesson'),
+        course: normalizedCourse,
+        phase,
+        enrollment,
+        courseProgress,
+      };
     }
     const gIdx = flattenedLessons.findIndex(
       (item) => item.phase.id === phase.id && item.lesson.id === lessonId
@@ -239,6 +276,7 @@ export async function resolveCourseHierarchy({
     lessonLockById,
     unapprovedAssignmentsByLessonId,
     lessonAccess,
+    contentCounts: course.contentCounts || null,
   };
 }
 
@@ -313,6 +351,47 @@ export function renderHierarchyGuard({ ctx, userId, targetUrlAfterEnroll, naviga
     };
   }
 
+  if (ctx.status === 'enrollment_paused' && ctx.course?.id) {
+    const course = ctx.course;
+    const courseId = String(course.id);
+    return {
+      html: `
+        <div style="margin-bottom:14px;">
+          <a href="/courses/${escapeHtml(course.slug)}" data-link style="font-size:14px; font-weight:500;">← Back to course details</a>
+        </div>
+        <div class="card" style="max-width:640px; margin:24px auto; text-align:center; display:flex; flex-direction:column; gap:14px; align-items:center;">
+          <span class="status-tag status-amber">Enrolment paused</span>
+          <h1 class="page-title" style="font-size:1.4rem;">Resume this course to continue</h1>
+          <p style="font-size:14.5px; color:var(--color-text-secondary); max-width:50ch;">
+            Your enrolment in <strong>${escapeHtml(course.title)}</strong> is paused, so lessons, assessments and challenges are locked until you reactivate it. Your progress is preserved.
+          </p>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center;">
+            <button type="button" class="btn btn-primary" id="guard-resume-btn">Resume course &amp; continue</button>
+            <a href="/courses/${escapeHtml(course.slug)}" data-link class="btn btn-secondary">View course details</a>
+          </div>
+        </div>
+      `,
+      /** @param {HTMLElement} root */
+      bind(root) {
+        root.querySelector('#guard-resume-btn')?.addEventListener('click', async (e) => {
+          const btn = /** @type {HTMLButtonElement | null} */ (e.currentTarget);
+          if (!btn || btn.disabled) return;
+          btn.disabled = true;
+          btn.textContent = 'Resuming…';
+          try {
+            await setCourseEnrollmentStatus(userId, courseId, 'active');
+            showToast(`Resumed ${course.title}!`, 'success');
+            navigate(targetUrlAfterEnroll || `/courses/${course.slug}`);
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = 'Resume course & continue';
+            showToast(err instanceof Error ? err.message : 'Unable to resume right now.', 'error');
+          }
+        });
+      },
+    };
+  }
+
   if (ctx.status === 'invalid_phase' && ctx.course) {
     return {
       html:
@@ -355,12 +434,16 @@ export function renderHierarchyGuard({ ctx, userId, targetUrlAfterEnroll, naviga
           <div>
             <span class="status-tag status-amber">Locked progression gate</span>
           </div>
-          <h1 class="page-title" style="font-size:1.35rem;">Complete the required assignment in ${escapeHtml(blockingTitle)} first</h1>
+          <h1 class="page-title" style="font-size:1.35rem;">${ctx.blockingLessonTitle ? `Complete the required assignment in ${escapeHtml(blockingTitle)} first` : 'This lesson is locked'}</h1>
           <p style="font-size:14.5px; color:var(--color-text-secondary); line-height:1.55;">
-            This lesson is locked until your required assignment submission in <strong>${escapeHtml(blockingTitle)}</strong> has been reviewed and approved by an administrator.
+            ${
+              ctx.blockingLessonTitle
+                ? `This lesson is locked until your required assignment submission in <strong>${escapeHtml(blockingTitle)}</strong> has been reviewed and approved by an administrator.`
+                : 'This lesson unlocks once the required assignments in the earlier lessons of this course have been reviewed and approved by an administrator.'
+            }
           </p>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <a href="${blockingUrl}" data-link class="btn btn-primary">Go to ${escapeHtml(blockingTitle)} →</a>
+            <a href="${blockingUrl}" data-link class="btn btn-primary">${ctx.blockingLessonTitle ? `Go to ${escapeHtml(blockingTitle)} →` : 'Go to course overview →'}</a>
             ${
               ctx.phase
                 ? `<a href="/courses/${escapeHtml(ctx.course.slug)}/phases/${escapeHtml(ctx.phase.id)}" data-link class="btn btn-secondary">Back to Phase Overview</a>`

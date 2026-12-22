@@ -1,7 +1,6 @@
 import {
   listSkills,
   listAllCourses,
-  listAllChallenges,
   listArchivedLearnerHistory,
 } from '../../lib/repositories/contentRepository.js';
 import {
@@ -9,11 +8,9 @@ import {
   getLessonProgress,
   getActivityProgress,
 } from '../../lib/repositories/progressRepository.js';
-import {
-  listAllQuizzes,
-  getUserAllQuizAttempts,
-} from '../../lib/repositories/quizRepository.js';
+import { getUserAllQuizAttempts } from '../../lib/repositories/quizRepository.js';
 import { getUserSubmissions } from '../../lib/repositories/submissionRepository.js';
+import { getLearnerCourseAssignmentSubmissions } from '../../lib/repositories/lessonAssignmentRepository.js';
 import { getUserSkills, declareUserSkill } from '../../lib/repositories/skillsRepository.js';
 import { computeCourseProgress, computeOverallSkillCourseProgress } from '../../lib/progressionEngine.js';
 import { renderCourseThumbnailHtml } from '../../lib/courseThumbnails.js';
@@ -34,8 +31,6 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
   const [
     skills,
     allCourses,
-    quizzes,
-    challenges,
     enrollments,
     lessonProgress,
     activityProgress,
@@ -45,9 +40,8 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
     archivedHistory,
   ] = await Promise.all([
     listSkills({ client: supabaseClient }),
+    // SEC-03: metadata + counts only; denominators come from contentCounts.
     listAllCourses({ includeDrafts: false, client: supabaseClient }),
-    listAllQuizzes(supabaseClient),
-    listAllChallenges(supabaseClient),
     getCourseEnrollments(userId, supabaseClient),
     getLessonProgress(userId, undefined, supabaseClient),
     getActivityProgress(userId, null, supabaseClient),
@@ -57,6 +51,18 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
     listArchivedLearnerHistory(userId, supabaseClient),
   ]);
 
+  /** @type {Map<string, import('../../types/kord.d.ts').LessonAssignmentSubmission[]>} */
+  const assignmentSubmissionsByCourseId = new Map(
+    await Promise.all(
+      enrollments
+        .filter((e) => allCourses.some((c) => c.id === e.courseId))
+        .map(async (e) => [
+          e.courseId,
+          await getLearnerCourseAssignmentSubmissions(e.courseId, userId, supabaseClient),
+        ])
+    )
+  );
+
   /** @type {Record<string, import('../../types/kord.d.ts').CourseProgressSummary>} */
   const courseProgressById = {};
   allCourses.forEach((course) => {
@@ -65,10 +71,11 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
       course,
       lessonProgress: lessonProgress.filter((lp) => lp.courseId === course.id),
       activityProgress: activityProgress.filter((ap) => ap.courseId === course.id),
-      assessments: quizzes,
+      assessments: [],
       quizAttempts,
-      challenges,
+      challenges: [],
       submissions,
+      lessonAssignmentSubmissions: assignmentSubmissionsByCourseId.get(course.id) || [],
       enrollment: enr,
     });
   });
@@ -118,7 +125,10 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
                 if (!course) return '';
                 const prog = courseProgressById[course.id];
                 const skill = skills.find((s) => s.id === course.skillId);
-                const statusKey = prog.completionState || enr.completionState || enr.status;
+                const statusKey =
+                  enr.status === 'paused'
+                    ? 'paused'
+                    : prog.completionState || enr.completionState || enr.status;
                 return `
                   <article class="course-card">
                     ${renderCourseThumbnailHtml(course, { height: '132px' })}
@@ -150,8 +160,8 @@ export async function renderMySkillsPage({ session, rerender, supabaseClient }) 
                       })}
 
                       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:12.5px; color:var(--color-text-muted); flex-wrap:wrap;">
-                        <span>${prog.isCompleted ? 'Completed' : prog.completionState === 'awaiting_practical_assessment' ? 'Instructional work done · Submit/await capstone review' : `Est. target: ${formatDate(prog.projectedCompletionAt)}`}</span>
-                        <a href="/courses/${escapeHtml(course.slug)}" data-link class="btn btn-secondary btn-sm">Continue course →</a>
+                        <span>${enr.status === 'paused' ? 'Enrolment paused — resume the course to unlock its content again' : prog.isCompleted ? 'Completed' : prog.completionState === 'awaiting_practical_assessment' ? 'Instructional work done · Submit/await capstone review' : `Est. target: ${formatDate(prog.projectedCompletionAt)}`}</span>
+                        <a href="/courses/${escapeHtml(course.slug)}" data-link class="btn btn-secondary btn-sm">${enr.status === 'paused' ? 'Resume course →' : 'Continue course →'}</a>
                       </div>
                     </div>
                   </article>

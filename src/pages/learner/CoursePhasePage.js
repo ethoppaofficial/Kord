@@ -52,11 +52,21 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
   const pp = phaseProgressById[phase.id];
   const lessons = phase.lessons || [];
   const activities = phase.activities || [];
+  // SEC-03: locked lessons/activities/assessments/challenges are absent
+  // rows; counts-only totals drive placeholders (never titles).
+  const phaseLessonTotal = phase.contentCounts?.lessons ?? pp?.totalLessons ?? lessons.length;
+  const lockedLessonCount = Math.max(0, phaseLessonTotal - lessons.length);
+  const lockedActivityCount = Math.max(
+    0,
+    (phase.contentCounts?.activities ?? pp?.totalActivities ?? activities.length) - activities.length
+  );
   const visibleAssessments = assessments.filter(
     (a) => a.publicationStatus !== 'draft' && a.publicationStatus !== 'archived'
   );
   const phaseAssessments = visibleAssessments.filter((a) => a.phaseId === phase.id && !a.lessonId);
   const phaseChallenges = challenges.filter((c) => c.phaseId === phase.id);
+  const phaseChallengeTotal = Math.max(phase.contentCounts?.challenges ?? 0, phaseChallenges.length);
+  const lockedChallengeCount = Math.max(0, phaseChallengeTotal - phaseChallenges.length);
 
   const breadcrumbItems = [
     { label: 'Explore', href: '/explore' },
@@ -121,12 +131,12 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
         <div style="display:flex; flex-direction:column; gap:18px;">
           <section class="card">
             <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
-              <h2 class="section-heading" style="margin:0;">Lessons in Phase ${phase.position} (${lessons.length})</h2>
+              <h2 class="section-heading" style="margin:0;">Lessons in Phase ${phase.position} (${phaseLessonTotal})</h2>
               <span style="font-size:13px; color:var(--color-text-muted);">Select a lesson to open its dedicated page</span>
             </div>
 
             ${
-              lessons.length > 0
+              lessons.length > 0 || lockedLessonCount > 0
                 ? `
               <div class="divider-list">
                 ${lessons
@@ -194,6 +204,22 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
                     `;
                   })
                   .join('')}
+                ${
+                  lockedLessonCount > 0
+                    ? `<div class="divider-row is-locked-row" style="align-items:center; flex-wrap:wrap; gap:12px;">
+                        <div style="min-width:0; flex:1;">
+                          <div style="font-size:1rem; font-weight:700; color:var(--color-text-muted);">${lockedLessonCount} locked ${lockedLessonCount === 1 ? 'lesson' : 'lessons'}</div>
+                          <div style="font-size:12.5px; color:var(--color-amber); margin-top:3px;">
+                            Unlocks as earlier required assignments are reviewed and approved.
+                          </div>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:8px; flex-shrink:0; flex-wrap:wrap;">
+                          ${renderStatusBadge('locked')}
+                          <span class="btn btn-secondary btn-sm" aria-disabled="true" style="opacity:0.65; cursor:not-allowed;">Locked</span>
+                        </div>
+                      </div>`
+                    : ''
+                }
               </div>
             `
                 : `<p style="font-size:14px; color:var(--color-text-muted);">No lessons have been authored for this phase yet.</p>`
@@ -219,11 +245,11 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
           </section>
 
           ${
-            activities.length > 0
+            activities.length > 0 || lockedActivityCount > 0
               ? `
             <section class="card">
               <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
-                <h2 class="section-heading" style="margin:0;">Practical Activities (${activities.length})</h2>
+                <h2 class="section-heading" style="margin:0;">Practical Activities (${activities.length + lockedActivityCount})</h2>
                 <span style="font-size:13px; color:var(--color-text-muted);">Apply module concepts hands-on and log your output</span>
               </div>
               <div style="display:flex; flex-direction:column; gap:14px;">
@@ -274,6 +300,17 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
                     `;
                   })
                   .join('')}
+                ${
+                  lockedActivityCount > 0
+                    ? `<div class="activity-check-card">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+                          <h3 style="font-size:1rem; color:var(--color-text-muted);">${lockedActivityCount} locked ${lockedActivityCount === 1 ? 'activity' : 'activities'}</h3>
+                          ${renderStatusBadge('locked')}
+                        </div>
+                        <p style="font-size:13.5px; color:var(--color-text-secondary);">Unlocks as you progress through this phase.</p>
+                      </div>`
+                    : ''
+                }
               </div>
             </section>
           `
@@ -303,11 +340,11 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
               ${(pp?.requiredLessonAssignmentsCount || 0) > 0 ? `<li>Earn approval on <strong class="mono-num">${pp?.requiredLessonAssignmentsCount || 0}</strong> required lesson assignment(s) (${pp?.approvedLessonAssignmentsCount || 0} approved)</li>` : ''}
               ${(pp?.requiredActivitiesCount || 0) > 0 ? `<li>Complete <strong class="mono-num">${pp?.requiredActivitiesCount || 0}</strong> practical activity(ies)</li>` : ''}
               ${phaseAssessments.length > 0 ? `<li>Pass <strong class="mono-num">${phaseAssessments.length}</strong> module assessment(s)</li>` : ''}
-              ${phaseChallenges.length > 0 ? `<li>Earn approval on <strong class="mono-num">${phaseChallenges.length}</strong> practical challenge(s)</li>` : ''}
+              ${phaseChallengeTotal > 0 ? `<li>Earn approval on <strong class="mono-num">${phaseChallengeTotal}</strong> practical challenge(s)</li>` : ''}
             </ul>
 
             ${
-              phaseAssessments.length > 0 || phaseChallenges.length > 0
+              phaseAssessments.length > 0 || phaseChallenges.length > 0 || lockedChallengeCount > 0
                 ? `
               <div style="margin-top:6px; padding-top:10px; border-top:1px solid var(--color-blue-border); display:flex; flex-direction:column; gap:8px;">
                 ${phaseAssessments
@@ -332,6 +369,14 @@ export async function renderCoursePhasePage({ params, session, navigate, rerende
                     `;
                   })
                   .join('')}
+                ${
+                  lockedChallengeCount > 0
+                    ? `<span class="btn btn-secondary btn-sm" aria-disabled="true" style="justify-content:space-between; opacity:0.65; cursor:not-allowed;">
+                        <span>${lockedChallengeCount} locked practical challenge${lockedChallengeCount === 1 ? '' : 's'}</span>
+                        <span>Locked</span>
+                      </span>`
+                    : ''
+                }
               </div>
             `
                 : ''

@@ -2,18 +2,15 @@ import {
   listCategories,
   listSkills,
   listAllCourses,
-  listAllChallenges,
 } from '../../lib/repositories/contentRepository.js';
 import {
   getCourseEnrollments,
   getLessonProgress,
   getActivityProgress,
 } from '../../lib/repositories/progressRepository.js';
-import {
-  listAllQuizzes,
-  getUserAllQuizAttempts,
-} from '../../lib/repositories/quizRepository.js';
+import { getUserAllQuizAttempts } from '../../lib/repositories/quizRepository.js';
 import { getUserSubmissions } from '../../lib/repositories/submissionRepository.js';
+import { getLearnerCourseAssignmentSubmissions } from '../../lib/repositories/lessonAssignmentRepository.js';
 import { getUserSkills } from '../../lib/repositories/skillsRepository.js';
 import { SKILL_LEVELS } from '../../lib/constants.js';
 import { computeCourseProgress, computeOverallSkillCourseProgress } from '../../lib/progressionEngine.js';
@@ -40,8 +37,6 @@ export async function renderExplorePage({ session, supabaseClient }) {
     categories,
     skills,
     allCourses,
-    quizzes,
-    challenges,
     enrollments,
     lessonProgress,
     activityProgress,
@@ -51,9 +46,8 @@ export async function renderExplorePage({ session, supabaseClient }) {
   ] = await Promise.all([
     listCategories(supabaseClient),
     listSkills({ client: supabaseClient }),
+    // SEC-03: metadata + counts only; no all-quizzes/all-challenges scan.
     listAllCourses({ includeDrafts: false, client: supabaseClient }),
-    listAllQuizzes(supabaseClient),
-    listAllChallenges(supabaseClient),
     getCourseEnrollments(userId, supabaseClient),
     getLessonProgress(userId, undefined, supabaseClient),
     getActivityProgress(userId, null, supabaseClient),
@@ -68,6 +62,18 @@ export async function renderExplorePage({ session, supabaseClient }) {
   /** @type {Record<string, import('../../types/kord.d.ts').CourseProgressSummary>} */
   const courseProgressById = {};
   const enrollmentByCourseId = new Map(enrollments.map((e) => [e.courseId, e]));
+  // Own assignment submissions are the numerator for the counts denominator.
+  /** @type {Map<string, import('../../types/kord.d.ts').LessonAssignmentSubmission[]>} */
+  const assignmentSubmissionsByCourseId = new Map(
+    await Promise.all(
+      enrollments
+        .filter((e) => allCourses.some((c) => c.id === e.courseId))
+        .map(async (e) => [
+          e.courseId,
+          await getLearnerCourseAssignmentSubmissions(e.courseId, userId, supabaseClient),
+        ])
+    )
+  );
 
   allCourses.forEach((course) => {
     const linkedIds = /** @type {string[]} */ (
@@ -84,10 +90,11 @@ export async function renderExplorePage({ session, supabaseClient }) {
       course,
       lessonProgress: lessonProgress.filter((lp) => lp.courseId === course.id),
       activityProgress: activityProgress.filter((ap) => ap.courseId === course.id),
-      assessments: quizzes,
+      assessments: [],
       quizAttempts,
-      challenges,
+      challenges: [],
       submissions,
+      lessonAssignmentSubmissions: assignmentSubmissionsByCourseId.get(course.id) || [],
       enrollment: enr,
     });
   });

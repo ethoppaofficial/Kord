@@ -1,18 +1,13 @@
-import {
-  getSkillBySlug,
-  listAllChallenges,
-} from '../../lib/repositories/contentRepository.js';
+import { getSkillBySlug } from '../../lib/repositories/contentRepository.js';
 import {
   getCourseEnrollments,
   enrollInCourse,
   getLessonProgress,
   getActivityProgress,
 } from '../../lib/repositories/progressRepository.js';
-import {
-  listAllQuizzes,
-  getUserAllQuizAttempts,
-} from '../../lib/repositories/quizRepository.js';
+import { getUserAllQuizAttempts } from '../../lib/repositories/quizRepository.js';
 import { getUserSubmissions } from '../../lib/repositories/submissionRepository.js';
+import { getLearnerCourseAssignmentSubmissions } from '../../lib/repositories/lessonAssignmentRepository.js';
 import { getUserSkills, declareUserSkill } from '../../lib/repositories/skillsRepository.js';
 import { listRankedOpportunities } from '../../lib/repositories/opportunityRepository.js';
 import { computeCourseProgress, computeOverallSkillCourseProgress } from '../../lib/progressionEngine.js';
@@ -44,8 +39,6 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
     enrollments,
     lessonProgress,
     activityProgress,
-    quizzes,
-    challenges,
     quizAttempts,
     submissions,
     userSkills,
@@ -54,8 +47,7 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
     userId ? getCourseEnrollments(userId) : Promise.resolve([]),
     userId ? getLessonProgress(userId) : Promise.resolve([]),
     userId ? getActivityProgress(userId) : Promise.resolve([]),
-    listAllQuizzes(),
-    listAllChallenges(),
+    // SEC-03: no all-quizzes/all-challenges scan; counts supply denominators.
     userId ? getUserAllQuizAttempts(userId) : Promise.resolve([]),
     userId ? getUserSubmissions(userId) : Promise.resolve([]),
     userId ? getUserSkills(userId) : Promise.resolve([]),
@@ -65,6 +57,20 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
   const userSkill = userSkills.find((us) => us.skillId === skill.id) || null;
   const courses = skill.courses || [];
 
+  /** @type {Map<string, import('../../types/kord.d.ts').LessonAssignmentSubmission[]>} */
+  const assignmentSubmissionsByCourseId = new Map(
+    userId
+      ? await Promise.all(
+          enrollments
+            .filter((e) => courses.some((c) => c.id === e.courseId))
+            .map(async (e) => [
+              e.courseId,
+              await getLearnerCourseAssignmentSubmissions(e.courseId, userId),
+            ])
+        )
+      : []
+  );
+
   /** @type {Record<string, import('../../types/kord.d.ts').CourseProgressSummary>} */
   const courseProgressById = {};
   courses.forEach((course) => {
@@ -73,10 +79,11 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
       course,
       lessonProgress: lessonProgress.filter((lp) => lp.courseId === course.id),
       activityProgress: activityProgress.filter((ap) => ap.courseId === course.id),
-      assessments: quizzes,
+      assessments: [],
       quizAttempts,
-      challenges,
+      challenges: [],
       submissions,
+      lessonAssignmentSubmissions: assignmentSubmissionsByCourseId.get(course.id) || [],
       enrollment: enr,
     });
   });
@@ -155,8 +162,14 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
                   .map((course, idx) => {
                     const enr = enrollments.find((e) => e.courseId === course.id);
                     const prog = courseProgressById[course.id];
-                    const phaseCount = (course.phases || []).length;
+                    const phaseCount = course.contentCounts?.phases ?? (course.phases || []).length;
                     const lessonCount = prog.totalLessons;
+                    const lessonLabel =
+                      lessonCount > 0
+                        ? `${lessonCount} ${lessonCount === 1 ? 'lesson' : 'lessons'}`
+                        : phaseCount > 0
+                          ? 'Lessons unlock on enrolment'
+                          : '0 lessons';
 
                     return `
                       <article class="course-card">
@@ -172,7 +185,7 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
                                 <span class="meta-sep" aria-hidden="true">·</span>
                                 <span class="mono-num">${course.estimatedDurationWeeks} weeks (${course.recommendedWeeklyHours}h/wk)</span>
                                 <span class="meta-sep" aria-hidden="true">·</span>
-                                <span class="mono-num">${phaseCount} modules · ${lessonCount} lessons</span>
+                                <span class="mono-num">${phaseCount} modules · ${lessonLabel}</span>
                               </div>
                               <h3 style="font-size:1.15rem;">${escapeHtml(course.title)}</h3>
                               <div style="font-size:12.5px; color:var(--color-text-muted); margin-top:2px;">
@@ -181,7 +194,9 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
                             </div>
                             ${
                               enr
-                                ? renderStatusBadge(prog.completionState || enr.status)
+                                ? renderStatusBadge(
+                                    enr.status === 'paused' ? 'paused' : prog.completionState || enr.status
+                                  )
                                 : '<span class="status-tag status-neutral">Not enrolled</span>'
                             }
                           </div>
@@ -204,12 +219,21 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
                               : ''
                           }
 
-                          ${renderProgressRail({
-                            label: 'Course completion',
-                            value: prog.progressPercent,
-                            max: 100,
-                            detail: `${prog.completedLessonsCount}/${prog.requiredLessonsCount} lessons · ${prog.progressPercent}%`,
-                          })}
+                          ${
+                            enr
+                              ? renderProgressRail({
+                                  label:
+                                    enr.status === 'paused'
+                                      ? 'Course completion (enrolment paused — resume to continue)'
+                                      : 'Course completion',
+                                  value: prog.progressPercent,
+                                  max: 100,
+                                  detail: `${prog.completedLessonsCount}/${prog.requiredLessonsCount} lessons · ${prog.progressPercent}%`,
+                                })
+                              : `<div style="font-size:13px; color:var(--color-text-secondary); padding:10px 12px; background:var(--color-bg); border:1px solid var(--color-border); border-radius:var(--radius-sm);">
+                                  Enroll to unlock this course's lessons, assignments, assessments and challenges.
+                                </div>`
+                          }
 
                           <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding-top:10px; border-top:1px solid var(--color-border); flex-wrap:wrap;">
                             <span style="font-size:12.5px; color:var(--color-text-muted);">
@@ -296,6 +320,13 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
             ${
               skill.challengeId
                 ? `<a href="/challenge/${escapeHtml(skill.challengeId)}" data-link class="btn btn-secondary btn-sm">Open practical challenge</a>`
+                : ''
+            }
+            ${
+              !skill.skillCheckQuizId && !skill.challengeId && courses.length > 0
+                ? `<div style="font-size:12.5px; color:var(--color-text-muted);">
+                    Skill assessments and practical challenges unlock after you enroll in a course above and progress through it.
+                  </div>`
                 : ''
             }
           </div>

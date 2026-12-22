@@ -87,6 +87,151 @@ export function validateCourseForPublish(course, { assessments = null, challenge
 }
 
 /**
+ * SEC-03: counts-only course content totals from the
+ * `course_content_counts(p_course_id)` RPC (anon + authenticated). The RPC
+ * returns aggregate counts only — never lesson/quiz/challenge rows or titles —
+ * so catalogue and locked-state UI can show real denominators without
+ * querying gated tables (anon SELECT on lessons/resources/activities is
+ * revoked, so those queries would fail with 42501).
+ *
+ * The normalizer is deliberately tolerant of the RPC's exact shape: a single
+ * object, a one-row array, per-phase rows, snake_case or camelCase keys, and
+ * an optional per-phase breakdown (`phase_counts` / `per_phase` / `phases`).
+ *
+ * @param {unknown} raw
+ * @returns {import('../../types/kord.d.ts').CourseContentCounts | null}
+ */
+export function normalizeCourseContentCounts(raw) {
+  const pick = (/** @type {Record<string, any>} */ obj, /** @type {string[]} */ keys) => {
+    for (const key of keys) {
+      const value = obj?.[key];
+      if (value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))) {
+        return Math.max(0, Math.trunc(Number(value)));
+      }
+    }
+    return null;
+  };
+  const readCounts = (/** @type {Record<string, any>} */ obj) => ({
+    phases: pick(obj, ['phases', 'phase_count', 'phaseCount', 'total_phases', 'totalPhases', 'modules', 'module_count']),
+    lessons: pick(obj, ['lessons', 'lesson_count', 'lessonCount', 'total_lessons', 'totalLessons']),
+    assignments: pick(obj, [
+      'assignments',
+      'assignment_count',
+      'assignmentCount',
+      'lesson_assignments',
+      'lesson_assignment_count',
+      'total_assignments',
+      'totalAssignments',
+    ]),
+    quizzes: pick(obj, ['quizzes', 'quiz_count', 'quizCount', 'assessments', 'assessment_count', 'total_quizzes', 'totalQuizzes']),
+    challenges: pick(obj, ['challenges', 'challenge_count', 'challengeCount', 'total_challenges', 'totalChallenges']),
+    activities: pick(obj, ['activities', 'activity_count', 'activityCount', 'total_activities', 'totalActivities']),
+  });
+
+  let row = raw;
+  if (Array.isArray(row)) {
+    if (row.length === 0) return null;
+    // Per-phase rows: sum them and keep the breakdown.
+    const looksPerPhase = row.some(
+      (r) => r && typeof r === 'object' && (r.phase_id || r.phaseId)
+    );
+    if (looksPerPhase && row.length > 1) {
+      /** @type {Record<string, import('../../types/kord.d.ts').PhaseContentCounts>} */
+      const perPhase = {};
+      const totals = { phases: row.length, lessons: 0, assignments: 0, quizzes: 0, challenges: 0, activities: 0 };
+      let sawAny = false;
+      row.forEach((r) => {
+        const c = readCounts(r || {});
+        const phaseId = r?.phase_id || r?.phaseId;
+        if (phaseId) perPhase[String(phaseId)] = { phaseId: String(phaseId), ...c };
+        (Object.keys(totals)).forEach((k) => {
+          if (k !== 'phases' && c[/** @type {keyof typeof c} */ (k)] !== null) {
+            totals[/** @type {keyof typeof totals} */ (k)] += Number(c[/** @type {keyof typeof c} */ (k)]);
+            sawAny = true;
+          }
+        });
+      });
+      return sawAny ? { ...totals, perPhase } : null;
+    }
+    row = row[0];
+  }
+  if (!row || typeof row !== 'object') return null;
+  const counts = readCounts(/** @type {Record<string, any>} */ (row));
+  if (Object.values(counts).every((v) => v === null)) return null;
+
+  const perPhaseRaw =
+    /** @type {Record<string, any>} */ (row).phase_counts ||
+    /** @type {Record<string, any>} */ (row).per_phase ||
+    /** @type {Record<string, any>} */ (row).perPhase ||
+    (Array.isArray(/** @type {Record<string, any>} */ (row).phases) ? /** @type {Record<string, any>} */ (row).phases : null);
+  /** @type {Record<string, import('../../types/kord.d.ts').PhaseContentCounts>} */
+  const perPhase = {};
+  if (Array.isArray(perPhaseRaw)) {
+    perPhaseRaw.forEach((r) => {
+      const phaseId = r?.phase_id || r?.phaseId || r?.id;
+      if (phaseId) perPhase[String(phaseId)] = { phaseId: String(phaseId), ...readCounts(r || {}) };
+    });
+  } else if (perPhaseRaw && typeof perPhaseRaw === 'object') {
+    Object.entries(perPhaseRaw).forEach(([phaseId, r]) => {
+      perPhase[String(phaseId)] = { phaseId: String(phaseId), ...readCounts(r || {}) };
+    });
+  }
+  return { ...counts, perPhase };
+}
+
+/**
+ * Fetches counts-only totals for one course. Returns null (never throws) when
+ * the RPC is unavailable or errors, so catalogue pages degrade to visible-row
+ * counts / enrol prompts instead of failing outright.
+ * @param {string} courseId
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ * @returns {Promise<import('../../types/kord.d.ts').CourseContentCounts | null>}
+ */
+export async function getCourseContentCounts(courseId, clientOverride = supabase) {
+  if (!courseId) return null;
+  try {
+    const client = requireSupabaseClient(clientOverride);
+    if (typeof client.rpc !== 'function') return null;
+    const { data, error } = await client.rpc('course_content_counts', { p_course_id: courseId });
+    if (error) return null;
+    return normalizeCourseContentCounts(data);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Attaches `contentCounts` (and per-phase counts) to mapped courses in place.
+ * @template {{ id: string; phases?: Array<{ id: string; contentCounts?: unknown }> }} T
+ * @param {T[]} courses
+ * @param {import('../../types/kord.d.ts').AppSupabaseClient | null} [clientOverride]
+ * @returns {Promise<T[]>}
+ */
+export async function attachCourseContentCounts(courses, clientOverride = supabase) {
+  await Promise.all(
+    (courses || []).map(async (course) => {
+      const counts = await getCourseContentCounts(course.id, clientOverride);
+      if (!counts) return;
+      /** @type {any} */ (course).contentCounts = counts;
+      (course.phases || []).forEach((phase) => {
+        const phaseCounts = counts.perPhase?.[phase.id];
+        if (phaseCounts) phase.contentCounts = phaseCounts;
+      });
+    })
+  );
+  return courses;
+}
+
+/** True for Postgres permission errors (e.g. anon querying a revoked table). */
+function isPermissionError(/** @type {any} */ error) {
+  if (!error) return false;
+  return (
+    error.code === '42501' ||
+    /permission denied/i.test(String(error.message || ''))
+  );
+}
+
+/**
  * @param {{ skillId?: string | null; associatedSkillIds?: string[] | null }} course
  * @returns {string[]}
  */
@@ -156,7 +301,11 @@ export async function listSkills({
   client: clientOverride = supabase,
 } = {}) {
   const client = requireSupabaseClient(clientOverride);
-  const [{ data: skillsData, error }, { data: coursesData }, { data: linksData }] = await Promise.all([
+  const [
+    { data: skillsData, error },
+    { data: coursesData, error: coursesError },
+    { data: linksData, error: linksError },
+  ] = await Promise.all([
     client.from('skills').select('*').order('title'),
     client
       .from('courses')
@@ -166,6 +315,8 @@ export async function listSkills({
     client.from('course_skills').select('course_id, skill_id'),
   ]);
   if (error) throw error;
+  if (coursesError) throw coursesError;
+  if (linksError) throw linksError;
   /** @type {Map<string, string[]>} */
   const extraLinksByCourse = new Map();
   (linksData || []).forEach((row) => {
@@ -242,33 +393,50 @@ export async function getSkillBySlug(
   const skill = allSkills.find((s) => s.slug === slug);
   if (!skill) return null;
 
-  const [{ data: extraLinks }, { data: directCourses }, { data: quizzesData }, { data: challengesData }] =
-    await Promise.all([
-      client.from('course_skills').select('course_id').eq('skill_id', skill.id),
-      client
-        .from('courses')
-        .select('*, course_skills!course_skills_course_id_fkey(skill_id), phases(*, lessons(*), activities(*))')
-        .eq('skill_id', skill.id)
-        .order('position'),
-      client
-        .from('quizzes')
-        .select('id, course_id, phase_id, quiz_type, title, publication_status')
-        .eq('skill_id', skill.id),
-      client
-        .from('challenges')
-        .select('id, course_id, title, publication_status')
-        .eq('skill_id', skill.id),
-    ]);
+  // SEC-03: learner catalogue reads are metadata-only (skills/courses/phases).
+  // Lesson/activity rows are gated behind enrolment + progression and anon
+  // SELECT on them is revoked (42501), so never embed them here; real totals
+  // come from the counts-only RPC below. Full embeds remain for admin callers
+  // (includeDrafts), who have full RLS read.
+  const phasesEmbed = includeDrafts
+    ? 'phases(*, lessons(*), activities(*))'
+    : 'phases(id, course_id, position, title, summary, objectives, difficulty, est_hours, publication_status)';
+  const courseSelect = `*, course_skills!course_skills_course_id_fkey(skill_id), ${phasesEmbed}`;
+  const [
+    { data: extraLinks, error: extraLinksError },
+    { data: directCourses, error: directCoursesError },
+    { data: quizzesData, error: quizzesError },
+    { data: challengesData, error: challengesError },
+  ] = await Promise.all([
+    client.from('course_skills').select('course_id').eq('skill_id', skill.id),
+    client.from('courses').select(courseSelect).eq('skill_id', skill.id).order('position'),
+    client
+      .from('quizzes')
+      .select('id, course_id, phase_id, quiz_type, title, publication_status')
+      .eq('skill_id', skill.id),
+    client
+      .from('challenges')
+      .select('id, course_id, title, publication_status')
+      .eq('skill_id', skill.id),
+  ]);
+  if (extraLinksError) throw extraLinksError;
+  if (directCoursesError) throw directCoursesError;
+  // Quizzes/challenges are gated: rows the learner cannot access are simply
+  // absent. Permission errors (e.g. anon, who has no grant) also mean
+  // "not accessible" here, not a page failure; surface anything else.
+  if (quizzesError && !isPermissionError(quizzesError)) throw quizzesError;
+  if (challengesError && !isPermissionError(challengesError)) throw challengesError;
 
   const extraCourseIds = (extraLinks || []).map((r) => r.course_id);
   /** @type {Record<string, any>[]} */
   let extraCourses = [];
   if (extraCourseIds.length > 0) {
-    const { data: ec } = await client
+    const { data: ec, error: extraCoursesError } = await client
       .from('courses')
-      .select('*, course_skills!course_skills_course_id_fkey(skill_id), phases(*, lessons(*), activities(*))')
+      .select(courseSelect)
       .in('id', extraCourseIds)
       .order('position');
+    if (extraCoursesError) throw extraCoursesError;
     extraCourses = ec || [];
   }
 
@@ -285,6 +453,10 @@ export async function getSkillBySlug(
         (includeArchived && c.publicationStatus === 'archived')
     )
     .sort((a, b) => Number(a.position || 0) - Number(b.position || 0));
+
+  if (!includeDrafts) {
+    await attachCourseContentCounts(courses, client);
+  }
 
   const visibleQuizzes = (quizzesData || []).filter(
     (q) =>
@@ -323,14 +495,23 @@ export async function listAllCourses({
   client: clientOverride = supabase,
 } = {}) {
   const client = requireSupabaseClient(clientOverride);
+  // SEC-03: admin callers pass includeDrafts/includeArchived and keep the full
+  // lesson/activity embed (admin RLS reads everything). Learner catalogue
+  // callers get course + phase metadata only; totals come from the
+  // counts-only RPC, so locked content never renders as "0 lessons" and anon
+  // never queries revoked tables.
+  const phasesEmbed =
+    includeDrafts || includeArchived
+      ? 'phases(*, lessons(*), activities(*))'
+      : 'phases(id, course_id, position, title, summary, objectives, difficulty, est_hours, publication_status)';
   const { data, error } = await client
     .from('courses')
     .select(
-      '*, skills!courses_skill_id_fkey(id, slug, title, category, category_id, level), course_skills!course_skills_course_id_fkey(skill_id, is_primary, skills!course_skills_skill_id_fkey(id, slug, title, category, category_id, level)), phases(*, lessons(*), activities(*))'
+      `*, skills!courses_skill_id_fkey(id, slug, title, category, category_id, level), course_skills!course_skills_course_id_fkey(skill_id, is_primary, skills!course_skills_skill_id_fkey(id, slug, title, category, category_id, level)), ${phasesEmbed}`
     )
     .order('title');
   if (error) throw error;
-  return (data || [])
+  const courses = (data || [])
     .map((c) => {
       const primarySkill = c.skills || null;
       /** @type {Map<string, import('../../types/kord.d.ts').Skill>} */
@@ -355,6 +536,10 @@ export async function listAllCourses({
         (includeDrafts && c.publicationStatus === 'draft') ||
         (includeArchived && c.publicationStatus === 'archived')
     );
+  if (!includeDrafts && !includeArchived) {
+    await attachCourseContentCounts(courses, client);
+  }
+  return courses;
 }
 
 /**
@@ -402,13 +587,29 @@ export async function getCourseBySlug(
   { includeDrafts = false, includeArchived = false, client: clientOverride = supabase } = {}
 ) {
   const client = requireSupabaseClient(clientOverride);
-  const { data, error } = await client
+  // SEC-03: course_versions snapshots are admin-only — never embed them in a
+  // learner select. Admin callers (includeDrafts) fetch them separately below.
+  // The lessons/activities embed returns only rows RLS lets this learner read
+  // (enrolled + unlocked, own history, or admin). As anon those tables are
+  // revoked and the whole query would fail with 42501, so fall back to a
+  // metadata-only phases embed instead of erroring the course page.
+  const courseSelectBase =
+    '*, skills!courses_skill_id_fkey(*), course_skills!course_skills_course_id_fkey(skill_id, is_primary, skills!course_skills_skill_id_fkey(id, slug, title, level, category, category_id, publication_status))';
+  /** @type {{ data: Record<string, any> | null; error: any }} */
+  let { data, error } = await client
     .from('courses')
-    .select(
-      '*, skills!courses_skill_id_fkey(*), course_skills!course_skills_course_id_fkey(skill_id, is_primary, skills!course_skills_skill_id_fkey(id, slug, title, level, category, category_id, publication_status)), course_versions(*), phases(*, lessons(*), activities(*))'
-    )
+    .select(`${courseSelectBase}, phases(*, lessons(*), activities(*))`)
     .eq('slug', slug)
     .single();
+  if (error && isPermissionError(error)) {
+    ({ data, error } = await client
+      .from('courses')
+      .select(
+        `${courseSelectBase}, phases(id, course_id, position, title, summary, objectives, difficulty, est_hours, publication_status)`
+      )
+      .eq('slug', slug)
+      .single());
+  }
   if (error || !data) return null;
   const status = data.publication_status || 'published';
   const isAllowed =
@@ -433,7 +634,12 @@ export async function getCourseBySlug(
       if (!associatedSkillMap.has(sk.id)) associatedSkillMap.set(sk.id, sk);
     }
   });
-  const [{ data: assessments }, { data: challenges }] = await Promise.all([
+  const [
+    { data: assessments, error: assessmentsError },
+    { data: challenges, error: challengesError },
+    versionsResult,
+    contentCounts,
+  ] = await Promise.all([
     client
       .from('quizzes')
       .select(
@@ -441,14 +647,32 @@ export async function getCourseBySlug(
       )
       .eq('course_id', course.id),
     client.from('challenges').select('*').eq('course_id', course.id),
+    // Admin-only snapshot history; learners never query course_versions.
+    includeDrafts
+      ? client.from('course_versions').select('*').eq('course_id', course.id)
+      : Promise.resolve({ data: [], error: null }),
+    getCourseContentCounts(course.id, client),
   ]);
+  // Gated rows are absent, not errors. Permission errors mean this role
+  // (e.g. anon) has no grant at all — treat as "none accessible" so public
+  // course metadata still renders; surface real failures.
+  if (assessmentsError && !isPermissionError(assessmentsError)) throw assessmentsError;
+  if (challengesError && !isPermissionError(challengesError)) throw challengesError;
+  if (versionsResult.error) throw versionsResult.error;
+  if (contentCounts) {
+    course.contentCounts = contentCounts;
+    (course.phases || []).forEach((phase) => {
+      const phaseCounts = contentCounts.perPhase?.[phase.id];
+      if (phaseCounts) phase.contentCounts = phaseCounts;
+    });
+  }
   return {
     ...course,
     categoryId: primarySkill?.category_id || null,
     categoryName: primarySkill?.category || '',
     skill: primarySkill,
     associatedSkills: Array.from(associatedSkillMap.values()),
-    versions: (data.course_versions || [])
+    versions: (versionsResult.data || [])
       .slice()
       .sort((/** @type {any} */ a, /** @type {any} */ b) => Number(b.version_number || 0) - Number(a.version_number || 0))
       .map((/** @type {any} */ v) => ({
@@ -1697,6 +1921,7 @@ function mapFullCourse(c, { includeDrafts = false, includeArchived = false } = {
     },
     publicationStatus: c.publication_status || 'published',
     position: Number(c.position || 1),
+    contentCounts: c.contentCounts || null,
     phases: (c.phases || [])
       .filter((/** @type {any} */ p) => allowPhaseStatus(p.publication_status || 'published'))
       .slice()
@@ -1710,6 +1935,7 @@ function mapFullCourse(c, { includeDrafts = false, includeArchived = false } = {
         difficulty: p.difficulty || 'Beginner',
         estHours: Number(p.est_hours || 2),
         publicationStatus: p.publication_status || 'published',
+        contentCounts: p.contentCounts || null,
         activities: (p.activities || [])
           .slice()
           .sort((/** @type {any} */ a, /** @type {any} */ b) => Number(a.position || 0) - Number(b.position || 0))

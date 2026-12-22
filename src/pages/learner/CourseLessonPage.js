@@ -63,6 +63,8 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
     lessonAssignmentSubmissions = [],
     lessonLockById = {},
     unapprovedAssignmentsByLessonId = {},
+    flattenedLessons = [],
+    contentCounts = null,
   } = ctx;
 
   if (!phase || !lesson) {
@@ -83,6 +85,15 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
   const unapprovedRequired = unapprovedAssignmentsByLessonId?.[lesson.id] || [];
   const completionBlockedByAssignment = !lp?.completed && unapprovedRequired.length > 0;
   const nextLessonLock = nextLesson ? lessonLockById?.[nextLesson.lesson.id] : null;
+  // SEC-03: locked lessons are absent rows; counts-only totals give the real
+  // phase denominator and tell us a locked next lesson exists (no title).
+  const phaseLessonTotal =
+    phase.contentCounts?.lessons ??
+    phaseProgressById[phase.id]?.totalLessons ??
+    (phase.lessons || []).length;
+  const courseLessonTotal = contentCounts?.lessons ?? courseProgress.totalLessons;
+  const hasLockedNextLesson =
+    !nextLesson && courseLessonTotal > flattenedLessons.length;
 
   const phaseUrl = `/courses/${course.slug}/phases/${phase.id}`;
   const courseUrl = `/courses/${course.slug}`;
@@ -190,7 +201,7 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
           <div class="meta-line">
             <span>${escapeHtml(course.title)}</span>
             <span class="meta-sep" aria-hidden="true">·</span>
-            <span>Phase ${phase.position}, Lesson ${(lessonEntry?.lessonIdx || 0) + 1} of ${(phase.lessons || []).length}</span>
+            <span>Phase ${phase.position}, Lesson ${(lessonEntry?.lessonIdx || 0) + 1} of ${phaseLessonTotal}</span>
           </div>
           <a href="${escapeHtml(phaseUrl)}" data-link class="btn btn-ghost btn-sm">← Phase overview</a>
         </div>
@@ -257,10 +268,14 @@ export async function renderCourseLessonPage({ params, session, navigate, rerend
               nextLesson
                 ? nextLessonLock?.locked
                   ? `<span class="btn btn-secondary btn-sm" id="next-lesson-locked-btn" aria-disabled="true" style="opacity:0.7; cursor:not-allowed;" title="Locked until required assignments are approved">
-                      Locked · ${escapeHtml(nextLesson.lesson.title)}
+                      Locked · Next lesson unlocks after approval
                     </span>`
                   : `<a href="${escapeHtml(nextLesson.url)}" data-link class="btn btn-navy btn-sm">${escapeHtml(nextLabel)}</a>`
-                : `<a href="${escapeHtml(phaseUrl)}" data-link class="btn btn-navy btn-sm">Finish &amp; return to phase →</a>`
+                : hasLockedNextLesson
+                  ? `<span class="btn btn-secondary btn-sm" id="next-lesson-locked-btn" aria-disabled="true" style="opacity:0.7; cursor:not-allowed;" title="Locked until required assignments are approved">
+                      Locked · Next lesson unlocks after approval
+                    </span>`
+                  : `<a href="${escapeHtml(phaseUrl)}" data-link class="btn btn-navy btn-sm">Finish &amp; return to phase →</a>`
             }
           </div>
         </nav>

@@ -43,30 +43,32 @@ export async function listOpportunities(clientOverride = supabase) {
 }
 
 /**
+ * SEC-03: evidence comes from the learner's own attempts/submissions only.
+ * Quizzes/challenges are gated rows, so scanning them would return empty for
+ * non-enrolled learners (and must not be used to derive CTA ids). Attempts
+ * and submissions carry course_id, which maps to skills via public course
+ * metadata.
  * @param {string} userId
  * @param {string} skillId
  * @param {{
- *   quizzes: Array<{ id: string; skillId: string; quizType?: string }>;
- *   quizAttempts: Array<{ userId: string; quizId: string; percentage?: number }>;
- *   challenges: Array<{ id: string; skillId: string }>;
- *   submissions: Array<{ userId: string; challengeId: string; status: string; rubricTotal?: number | null; rubricMax?: number }>;
+ *   courseIdsBySkillId: Map<string, Set<string>>;
+ *   quizAttempts: Array<{ userId: string; quizId: string; courseId?: string | null; percentage?: number }>;
+ *   submissions: Array<{ userId: string; challengeId: string; courseId?: string | null; status: string; rubricTotal?: number | null; rubricMax?: number }>;
  * }} state
  */
 function getSkillEvidenceForUser(userId, skillId, state) {
-  const quizzes = state.quizzes.filter((q) => q.skillId === skillId);
-  const quizIds = new Set(quizzes.map((q) => q.id));
+  const courseIds = state.courseIdsBySkillId.get(skillId) || new Set();
   const attempts = state.quizAttempts.filter(
-    (qa) => qa.userId === userId && quizIds.has(qa.quizId)
+    (qa) => qa.userId === userId && qa.courseId && courseIds.has(qa.courseId)
   );
   const bestQuizPct =
     attempts.length > 0 ? Math.max(...attempts.map((a) => Number(a.percentage || 0))) : 0;
 
-  const challenges = state.challenges.filter((c) => c.skillId === skillId);
-  const chalIds = new Set(challenges.map((c) => c.id));
   const reviewedSubs = state.submissions.filter(
     (s) =>
       s.userId === userId &&
-      chalIds.has(s.challengeId) &&
+      s.courseId &&
+      courseIds.has(s.courseId) &&
       s.status === 'approved' &&
       s.rubricTotal != null &&
       Boolean(s.rubricMax)
@@ -156,51 +158,41 @@ export async function listRankedOpportunities(userId, clientOverride = supabase)
     userId ? getUserSkills(userId, client) : Promise.resolve([]),
   ]);
 
-  const [
-    { data: quizzesData, error: quizzesErr },
-    { data: challengesData, error: challengesErr },
-    attemptsRes,
-    submissionsRes,
-  ] = await Promise.all([
+  // SEC-03: no all-quizzes/all-challenges scan (gated rows). Own evidence
+  // only; empty attempts/submissions are a normal state, not an error.
+  const [attemptsRes, submissionsRes] = await Promise.all([
     userId
-      ? client.from('quizzes').select('id, skill_id, quiz_type')
-      : Promise.resolve({ data: [], error: null }),
-    userId
-      ? client.from('challenges').select('id, skill_id')
-      : Promise.resolve({ data: [], error: null }),
-    userId
-      ? client.from('quiz_attempts').select('quiz_id, percentage').eq('user_id', userId)
+      ? client.from('quiz_attempts').select('quiz_id, course_id, percentage').eq('user_id', userId)
       : Promise.resolve({ data: [], error: null }),
     userId
       ? client
           .from('submissions')
-          .select('challenge_id, status, rubric_total, rubric_max')
+          .select('challenge_id, course_id, status, rubric_total, rubric_max')
           .eq('user_id', userId)
       : Promise.resolve({ data: [], error: null }),
   ]);
-  if (quizzesErr) throw quizzesErr;
-  if (challengesErr) throw challengesErr;
   if (attemptsRes.error) throw attemptsRes.error;
   if (submissionsRes.error) throw submissionsRes.error;
 
+  /** @type {Map<string, Set<string>>} */
+  const courseIdsBySkillId = new Map();
+  skills.forEach((skill) => {
+    const ids = new Set((skill.courses || []).map((c) => c.id).filter(Boolean));
+    courseIdsBySkillId.set(skill.id, ids);
+  });
+
   const evidenceState = {
-    quizzes: (quizzesData || []).map((q) => ({
-      id: q.id,
-      skillId: q.skill_id,
-      quizType: q.quiz_type,
-    })),
-    challenges: (challengesData || []).map((c) => ({
-      id: c.id,
-      skillId: c.skill_id,
-    })),
+    courseIdsBySkillId,
     quizAttempts: (attemptsRes.data || []).map((a) => ({
       userId: userId || '',
       quizId: a.quiz_id,
+      courseId: a.course_id || null,
       percentage: a.percentage,
     })),
     submissions: (submissionsRes.data || []).map((s) => ({
       userId: userId || '',
       challengeId: s.challenge_id,
+      courseId: s.course_id || null,
       status: s.status,
       rubricTotal: s.rubric_total,
       rubricMax: s.rubric_max,
@@ -229,16 +221,13 @@ export async function listRankedOpportunities(userId, clientOverride = supabase)
           skillCheckQuizId: null,
           challengeId: null,
         };
-        const skillQuiz =
-          evidenceState &&
-          ((evidenceState.quizzes || []).find((q) => q.skillId === rawSkill.id && q.quizType === 'skill_check') ||
-            (evidenceState.quizzes || []).find((q) => q.skillId === rawSkill.id));
-        const skillChallenge =
-          evidenceState && (evidenceState.challenges || []).find((c) => c.skillId === rawSkill.id);
+        // SEC-03: quiz/challenge CTA ids come only from accessible rows
+        // (listSkills metadata carries none), so they stay null here and the
+        // UI falls back to explore/enrol prompts instead of gated links.
         const skill = {
           ...rawSkill,
-          skillCheckQuizId: rawSkill.skillCheckQuizId || skillQuiz?.id || null,
-          challengeId: rawSkill.challengeId || skillChallenge?.id || null,
+          skillCheckQuizId: rawSkill.skillCheckQuizId || null,
+          challengeId: rawSkill.challengeId || null,
         };
 
         const userSkill = userSkillBySkillId.get(skill.id);

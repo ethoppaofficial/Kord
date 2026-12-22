@@ -426,6 +426,23 @@ export interface Phase {
   publicationStatus?: PublicationStatus | string;
   activities?: PhaseActivity[];
   lessons?: Lesson[];
+  /** SEC-03 counts-only totals for this phase (no gated rows/titles). */
+  contentCounts?: PhaseContentCounts | null;
+}
+
+/** SEC-03: aggregate counts from course_content_counts; null = not provided. */
+export interface PhaseContentCounts {
+  phaseId?: string;
+  phases?: number | null;
+  lessons?: number | null;
+  assignments?: number | null;
+  quizzes?: number | null;
+  challenges?: number | null;
+  activities?: number | null;
+}
+
+export interface CourseContentCounts extends PhaseContentCounts {
+  perPhase?: Record<string, PhaseContentCounts>;
 }
 
 export interface CompletionRules {
@@ -467,6 +484,8 @@ export interface Course {
   challenges?: Challenge[];
   associatedSkills?: Skill[];
   versions?: CourseVersion[];
+  /** SEC-03 counts-only totals; denominators when gated rows are absent. */
+  contentCounts?: CourseContentCounts | null;
 }
 
 export interface CourseVersion {

@@ -39,13 +39,34 @@ export async function renderChallengePage({ params, session, navigate, rerender 
   }
 
   const challenge = await getChallengeById(params.challengeId);
-  if (!challenge || (courseCtx?.status === 'ok' && challenge.courseId !== courseCtx.course.id)) {
+  if (!challenge) {
+    // SEC-03: a gated challenge row is absent (locked / not enrolled /
+    // paused / unpublished). Show an enrol/locked prompt, not "not found",
+    // and reveal nothing from the gated row.
+    return {
+      html:
+        renderErrorState({
+          title: courseCtx ? 'Challenge locked' : 'Enroll to unlock this challenge',
+          message: courseCtx
+            ? 'This practical challenge unlocks as you progress through the course and earlier required assignments are approved. If you paused your enrolment, resume the course first.'
+            : 'This practical challenge is part of a course. Sign in and enroll in its course, then progress through the lessons to unlock it.',
+        }) +
+        `<div style="margin-top:12px; text-align:center; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+          ${
+            courseCtx?.status === 'ok'
+              ? `<a href="/courses/${escapeHtml(courseCtx.course.slug)}" data-link class="btn btn-primary btn-sm">Return to course</a>`
+              : `<a href="/explore" data-link class="btn btn-primary btn-sm">Explore skills &amp; courses</a>
+                 <a href="/login" data-link class="btn btn-secondary btn-sm">Sign in</a>`
+          }
+        </div>`,
+      bind() {},
+    };
+  }
+  if (courseCtx?.status === 'ok' && challenge.courseId !== courseCtx.course.id) {
     return {
       html: renderErrorState({
         title: 'Challenge not found',
-        message: courseCtx
-          ? 'This practical challenge does not belong to the requested course.'
-          : 'We could not load this practical challenge.',
+        message: 'This practical challenge does not belong to the requested course.',
       }),
       bind() {},
     };
@@ -59,7 +80,7 @@ export async function renderChallengePage({ params, session, navigate, rerender 
       userId,
       requireEnrollment: true,
     });
-    if (courseCtx.status === 'enrollment_required') {
+    if (courseCtx.status !== 'ok') {
       return (
         renderHierarchyGuard({
           ctx: courseCtx,

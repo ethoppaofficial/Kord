@@ -38,7 +38,9 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
     quizAttempts,
     submissions,
     lessonLockById = {},
+    contentCounts = null,
   } = ctx;
+  const isPaused = enrollment?.status === 'paused' && course.publicationStatus !== 'archived';
 
   // Determine resume target (first incomplete unlocked lesson in explicit position order, or lesson 1)
   const resumeEntry =
@@ -98,7 +100,7 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
               <span class="meta-sep" aria-hidden="true">·</span>
               <span class="mono-num">${course.estimatedDurationWeeks} weeks (${course.recommendedWeeklyHours}h/wk)</span>
               <span class="meta-sep" aria-hidden="true">·</span>
-              <span class="mono-num">${orderedPhases.length} modules · ${courseProgress.totalLessons} lessons · ${courseProgress.totalActivities} activities</span>
+              <span class="mono-num">${contentCounts?.phases ?? orderedPhases.length} modules · ${courseProgress.totalLessons > 0 ? `${courseProgress.totalLessons} lessons` : 'Lessons unlock on enrolment'}${courseProgress.totalActivities > 0 ? ` · ${courseProgress.totalActivities} activities` : ''}${courseProgress.assessmentsCount > 0 ? ` · ${courseProgress.assessmentsCount} assessments` : ''}${courseProgress.challengesCount > 0 ? ` · ${courseProgress.challengesCount} challenges` : ''}</span>
             </div>
             <h1 class="page-title">${escapeHtml(course.title)}</h1>
             <p class="page-subtitle" style="margin-top:6px;">${escapeHtml(course.description)}</p>
@@ -114,9 +116,9 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
             ${
               enrollment
                 ? `
-                  ${renderStatusBadge(courseProgress.completionState || (courseProgress.isCompleted ? 'completed' : enrollment.status))}
+                  ${renderStatusBadge(isPaused ? 'paused' : courseProgress.completionState || (courseProgress.isCompleted ? 'completed' : enrollment.status))}
                   ${
-                    resumeEntry
+                    resumeEntry && !isPaused
                       ? `<a href="${escapeHtml(resumeEntry.url)}" data-link class="btn btn-primary btn-sm">
                           ${courseProgress.completedLessonsCount > 0 ? 'Continue learning' : 'Start Module 1'} ${icon('arrowRight', 14)}
                         </a>`
@@ -139,6 +141,19 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
       ${
         enrollment
           ? `
+        ${
+          isPaused
+            ? `<section class="card-workspace" style="margin-bottom:24px; display:flex; justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap;">
+                <div>
+                  <h2 style="font-size:1.05rem; color:var(--color-navy);">Your enrolment is paused</h2>
+                  <p style="font-size:13.5px; color:var(--color-text-secondary); margin-top:4px;">
+                    Lessons, assessments and challenges are locked while paused. Resume the course to reactivate access — your progress is preserved.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-primary" id="course-resume-btn-banner">Resume course</button>
+              </section>`
+            : ''
+        }
         <section class="card" style="margin-bottom:24px; display:flex; flex-direction:column; gap:14px;">
           ${renderProgressRail({
             id: 'course-progress-rail',
@@ -201,9 +216,22 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
                     const pp = phaseProgressById[phase.id];
                     const phaseUrl = `/courses/${course.slug}/phases/${phase.id}`;
                     const lessons = phase.lessons || [];
-                    const activitiesCount = (phase.activities || []).length;
-                    const phaseAssCount = assessments.filter((a) => a.phaseId === phase.id).length;
-                    const phaseChalCount = challenges.filter((c) => c.phaseId === phase.id).length;
+                    // SEC-03: counts-only totals for gated content; visible
+                    // rows are only the unlocked subset.
+                    const phaseLessonTotal = phase.contentCounts?.lessons ?? pp?.totalLessons ?? lessons.length;
+                    const activitiesCount = Math.max(
+                      phase.contentCounts?.activities ?? 0,
+                      pp?.totalActivities ?? 0,
+                      (phase.activities || []).length
+                    );
+                    const phaseAssCount = Math.max(
+                      phase.contentCounts?.quizzes ?? 0,
+                      assessments.filter((a) => a.phaseId === phase.id).length
+                    );
+                    const phaseChalCount = Math.max(
+                      phase.contentCounts?.challenges ?? 0,
+                      challenges.filter((c) => c.phaseId === phase.id).length
+                    );
 
                     return `
                       <article class="card card-interactive" style="display:flex; flex-direction:column; gap:12px;">
@@ -216,7 +244,7 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
                               <span class="meta-sep" aria-hidden="true">·</span>
                               <span class="mono-num">${phase.estHours || 2} hrs</span>
                               <span class="meta-sep" aria-hidden="true">·</span>
-                              <span class="mono-num">${lessons.length} ${lessons.length === 1 ? 'lesson' : 'lessons'}</span>
+                              <span class="mono-num">${phaseLessonTotal > 0 ? `${phaseLessonTotal} ${phaseLessonTotal === 1 ? 'lesson' : 'lessons'}` : 'Lessons unlock on enrolment'}</span>
                               ${(pp?.requiredLessonAssignmentsCount || 0) > 0 ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${pp?.approvedLessonAssignmentsCount || 0}/${pp?.requiredLessonAssignmentsCount || 0} assignments</span>` : ''}
                               ${activitiesCount > 0 ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${activitiesCount} ${activitiesCount === 1 ? 'activity' : 'activities'}</span>` : ''}
                               ${phaseAssCount > 0 ? `<span class="meta-sep" aria-hidden="true">·</span><span class="mono-num">${phaseAssCount} assessment</span>` : ''}
@@ -252,12 +280,12 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
 
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding-top:10px; border-top:1px solid var(--color-border); flex-wrap:wrap;">
                           <span style="font-size:12.5px; color:var(--color-text-muted);">
-                            ${enrollment ? 'Click to open dedicated phase overview &amp; lesson list' : 'Enroll above to unlock this phase'}
+                            ${isPaused ? 'Resume the course to unlock this phase' : enrollment ? 'Click to open dedicated phase overview &amp; lesson list' : 'Enroll above to unlock this phase'}
                           </span>
                           ${
-                            enrollment
+                            enrollment && !isPaused
                               ? `<a href="${escapeHtml(phaseUrl)}" data-link class="btn btn-primary btn-sm">Open phase ${icon('arrowRight', 14)}</a>`
-                              : `<button type="button" class="btn btn-secondary btn-sm" data-enroll-prompt="${escapeHtml(phase.id)}">Enroll to open</button>`
+                              : `<button type="button" class="btn btn-secondary btn-sm" data-enroll-prompt="${escapeHtml(phase.id)}">${isPaused ? 'Resume to open' : 'Enroll to open'}</button>`
                           }
                         </div>
                       </article>
@@ -337,10 +365,21 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
           </section>
 
           ${
-            courseLevelAssessments.length > 0 || courseLevelChallenges.length > 0
+            courseLevelAssessments.length > 0 ||
+            courseLevelChallenges.length > 0 ||
+            courseProgress.assessmentsCount > 0 ||
+            courseProgress.challengesCount > 0
               ? `
             <section class="card-workspace" style="padding:18px; display:flex; flex-direction:column; gap:10px;">
               <h2 style="font-size:1.05rem;">Final Course Assessment &amp; Capstone</h2>
+              ${
+                courseLevelAssessments.length === 0 && courseLevelChallenges.length === 0
+                  ? `<div class="divider-row" style="font-size:13px;">
+                      <span>${courseProgress.assessmentsCount} assessment${courseProgress.assessmentsCount === 1 ? '' : 's'} · ${courseProgress.challengesCount} challenge${courseProgress.challengesCount === 1 ? '' : 's'} in this course</span>
+                      <span style="color:var(--color-text-muted);">${isPaused ? 'Resume to unlock' : enrollment ? 'Unlocks as you progress' : 'Enroll to unlock'}</span>
+                    </div>`
+                  : ''
+              }
               ${courseLevelAssessments
                 .map((q) => {
                   const qCount = Number(q.questionCount ?? q.questions?.length ?? 50);
@@ -353,7 +392,7 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
                     : latest
                       ? `Latest ${latest.percentage}%`
                       : 'Open assessment →';
-                  return enrollment
+                  return enrollment && !isPaused
                     ? `<a href="/courses/${escapeHtml(course.slug)}/assessments/${escapeHtml(q.id)}" data-link class="btn ${passed ? 'btn-secondary' : 'btn-primary'} btn-sm" style="justify-content:space-between; text-align:left; height:auto; padding-top:8px; padding-bottom:8px;">
                         <span>
                           <span style="display:block; font-weight:600;">${escapeHtml(q.title)}</span>
@@ -362,22 +401,22 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
                         <span>${statusText}</span>
                       </a>`
                     : `<div class="divider-row" style="font-size:13px;">
-                        <span>${escapeHtml(q.title)} <span class="mono-num" style="color:var(--color-text-muted);">(${qCount}q · ${formatTimerSeconds(secs)})</span></span>
-                        <span style="color:var(--color-text-muted);">Enroll to start</span>
+                        <span>Course assessment <span class="mono-num" style="color:var(--color-text-muted);">(${qCount}q · ${formatTimerSeconds(secs)})</span></span>
+                        <span style="color:var(--color-text-muted);">${isPaused ? 'Resume to start' : 'Enroll to start'}</span>
                       </div>`;
                 })
                 .join('')}
               ${courseLevelChallenges
                 .map((c) => {
                   const approved = submissions.some((s) => s.challengeId === c.id && s.status === 'approved');
-                  return enrollment
+                  return enrollment && !isPaused
                     ? `<a href="/courses/${escapeHtml(course.slug)}/challenges/${escapeHtml(c.id)}" data-link class="btn ${approved ? 'btn-secondary' : 'btn-navy'} btn-sm" style="justify-content:space-between;">
                         <span>${escapeHtml(c.title)}</span>
                         <span>${approved ? 'Approved' : 'Open challenge →'}</span>
                       </a>`
                     : `<div class="divider-row" style="font-size:13px;">
-                        <span>${escapeHtml(c.title)}</span>
-                        <span style="color:var(--color-text-muted);">Enroll to submit</span>
+                        <span>Practical challenge</span>
+                        <span style="color:var(--color-text-muted);">${isPaused ? 'Resume to submit' : 'Enroll to submit'}</span>
                       </div>`;
                 })
                 .join('')}
@@ -417,12 +456,19 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
 
       root.querySelectorAll('[data-enroll-prompt]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          showToast('Click "Enroll in course" to unlock phases and lessons.', 'info');
-          /** @type {HTMLElement | null} */ (root.querySelector('#course-enroll-btn'))?.focus();
+          showToast(
+            isPaused
+              ? 'Resume the course to unlock phases and lessons.'
+              : 'Click "Enroll in course" to unlock phases and lessons.',
+            'info'
+          );
+          /** @type {HTMLElement | null} */ (
+            root.querySelector(isPaused ? '#course-resume-btn-banner' : '#course-enroll-btn')
+          )?.focus();
         });
       });
 
-      root.querySelector('#course-pause-btn')?.addEventListener('click', async () => {
+      const togglePause = async () => {
         if (!enrollment) return;
         const nextStatus = enrollment.status === 'paused' ? 'active' : 'paused';
         try {
@@ -432,7 +478,9 @@ export async function renderCourseDetailsPage({ params, session, navigate, reren
         } catch (err) {
           showToast(err instanceof Error ? err.message : 'Unable to update course status.', 'error');
         }
-      });
+      };
+      root.querySelector('#course-pause-btn')?.addEventListener('click', togglePause);
+      root.querySelector('#course-resume-btn-banner')?.addEventListener('click', togglePause);
     },
   };
 }
