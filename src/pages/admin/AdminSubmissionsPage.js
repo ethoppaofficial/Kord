@@ -15,7 +15,7 @@ import {
 } from '../../lib/repositories/lessonAssignmentRepository.js';
 import { listAllCourses } from '../../lib/repositories/contentRepository.js';
 import { isManualQuestionType } from '../../lib/assessmentEngine.js';
-import { escapeHtml, formatDateTime, formatFileSize } from '../../lib/formatters.js';
+import { escapeHtml, formatDateTime, formatFileSize, safeHref } from '../../lib/formatters.js';
 import { registerSessionCleanup } from '../../lib/sessionLifecycle.js';
 import { icon } from '../../lib/icons.js';
 import { renderAdminLayout } from '../../components/AdminLayout.js';
@@ -241,13 +241,13 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
                 }
                 <div style="margin-top:10px; display:flex; gap:10px; flex-wrap:wrap;">
                   ${
-                    activeSub.evidenceUrl
-                      ? `<a href="${escapeHtml(activeSub.evidenceUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open project link ${icon('externalLink', 13)}</a>`
+                    safeHref(activeSub.evidenceUrl)
+                      ? `<a href="${escapeHtml(safeHref(activeSub.evidenceUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open project link ${icon('externalLink', 13)}</a>`
                       : ''
                   }
                   ${
-                    activeSub.repoUrl
-                      ? `<a href="${escapeHtml(activeSub.repoUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open repository ${icon('externalLink', 13)}</a>`
+                    safeHref(activeSub.repoUrl)
+                      ? `<a href="${escapeHtml(safeHref(activeSub.repoUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open repository ${icon('externalLink', 13)}</a>`
                       : ''
                   }
                   ${
@@ -484,8 +484,10 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
                         <strong style="display:block; font-size:12px; color:var(--color-text-muted); margin-bottom:4px;">External links</strong>
                         <div style="display:flex; gap:8px; flex-wrap:wrap;">
                           ${activeLaSub.externalLinks
-                            .map(
-                              (url) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">${escapeHtml(url)} ${icon('externalLink', 13)}</a>`
+                            .map((url) =>
+                              safeHref(url)
+                                ? `<a href="${escapeHtml(safeHref(url))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">${escapeHtml(url)} ${icon('externalLink', 13)}</a>`
+                                : `<span class="btn btn-secondary btn-sm" aria-disabled="true">${escapeHtml(url)}</span>`
                             )
                             .join('')}
                         </div>
@@ -508,7 +510,7 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
                                   </div>
                                   ${
                                     signedUrl
-                                      ? `<a href="${escapeHtml(signedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Download ${icon('externalLink', 12)}</a>`
+                                      ? `<a href="${escapeHtml(safeHref(signedUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Download ${icon('externalLink', 12)}</a>`
                                       : `<button type="button" class="btn btn-secondary btn-sm" data-la-admin-sign="${escapeHtml(f.id)}" data-la-admin-path="${escapeHtml(f.storagePath)}">Get signed link</button>`
                                   }
                                 </div>

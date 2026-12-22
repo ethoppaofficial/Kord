@@ -9,6 +9,39 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * SEC-10: render-time URL allowlist for DB/user-sourced links.
+ * Returns the URL only when its scheme is https:, http: or mailto:
+ * (mailto must carry a plain address); anything else — javascript:,
+ * data:, vbscript:, protocol-relative, whitespace/control-character
+ * smuggling — returns '' so callers can omit the link entirely.
+ * Always pass the result through escapeHtml when interpolating.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function safeHref(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  // Reject whitespace/control characters anywhere (scheme smuggling
+  // such as "java\tscript:" or leading-space tricks) and HTML breakers.
+  if (/[\s\u0000-\u001f\u007f<>"'`\\]/.test(raw)) return '';
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    return parsed.hostname ? raw : '';
+  }
+  if (parsed.protocol === 'mailto:') {
+    const address = parsed.pathname;
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) ? raw : '';
+  }
+  return '';
+}
+
 /** @param {number | string | null | undefined} totalMinutes */
 export function formatMinutes(totalMinutes) {
   const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));

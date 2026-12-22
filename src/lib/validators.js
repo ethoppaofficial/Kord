@@ -1,3 +1,8 @@
+// SEC-06: minimum length for NEW passwords (signup / reset / change).
+// Sign-in deliberately does not enforce this, so existing accounts with
+// shorter legacy passwords are not locked out client-side.
+export const MIN_PASSWORD_LENGTH = 10;
+
 /** @param {unknown} email */
 export function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
@@ -21,8 +26,8 @@ export function validateLoginForm({ email, password }) {
   if (!isValidEmail(email)) {
     errors.email = 'Enter a valid email address.';
   }
-  if (!password || String(password).length < 6) {
-    errors.password = 'Password must be at least 6 characters.';
+  if (!password) {
+    errors.password = 'Enter your password.';
   }
   return errors;
 }
@@ -49,8 +54,8 @@ export function validateResetPasswordForm({ password, confirmPassword }) {
   const rawPassword = String(password || '');
   const rawConfirm = String(confirmPassword || '');
 
-  if (!rawPassword || rawPassword.length < 6) {
-    errors.password = 'Password must be at least 6 characters.';
+  if (!rawPassword || rawPassword.length < MIN_PASSWORD_LENGTH) {
+    errors.password = `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
   } else if (rawPassword.length > 128) {
     errors.password = 'Password must be 128 characters or fewer.';
   }
@@ -77,8 +82,8 @@ export function validateSignupForm({ firstName, lastName, email, password, confi
   if (!isValidEmail(email)) {
     errors.email = 'Enter a valid email address.';
   }
-  if (!password || String(password).length < 6) {
-    errors.password = 'Password must be at least 6 characters.';
+  if (!password || String(password).length < MIN_PASSWORD_LENGTH) {
+    errors.password = `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
   }
   if (password !== confirmPassword) {
     errors.confirmPassword = 'Passwords do not match.';

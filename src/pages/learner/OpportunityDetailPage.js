@@ -1,5 +1,5 @@
 import { getOpportunityByIdForUser } from '../../lib/repositories/opportunityRepository.js';
-import { escapeHtml } from '../../lib/formatters.js';
+import { escapeHtml, safeHref } from '../../lib/formatters.js';
 import { icon } from '../../lib/icons.js';
 import { renderErrorState } from '../../components/Common.js';
 import { getSavedOpportunityIds, toggleSavedOpportunity } from './OpportunitiesPage.js';
@@ -307,10 +307,10 @@ export async function renderOpportunityDetailPage({ params, session }) {
               ${escapeHtml(opp.summary)}
             </p>
             ${
-              opp.applyUrl
+              safeHref(opp.applyUrl)
                 ? `
                   <div>
-                    <a href="${escapeHtml(opp.applyUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+                    <a href="${escapeHtml(safeHref(opp.applyUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
                       Apply on original listing ${icon('externalLink', 14)}
                     </a>
                   </div>

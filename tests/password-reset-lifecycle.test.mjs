@@ -190,11 +190,11 @@ afterEach(() => {
 test('validateResetPasswordForm enforces length bounds and confirmation match', () => {
   assert.equal(
     validateResetPasswordForm({ password: '', confirmPassword: '' }).password,
-    'Password must be at least 6 characters.'
+    'Password must be at least 10 characters.'
   );
   assert.equal(
     validateResetPasswordForm({ password: '12345', confirmPassword: '12345' }).password,
-    'Password must be at least 6 characters.'
+    'Password must be at least 10 characters.'
   );
   assert.equal(
     validateResetPasswordForm({
@@ -204,16 +204,16 @@ test('validateResetPasswordForm enforces length bounds and confirmation match', 
     'Password must be 128 characters or fewer.'
   );
   assert.equal(
-    validateResetPasswordForm({ password: 'secret99', confirmPassword: '' }).confirmPassword,
+    validateResetPasswordForm({ password: 'secret9999', confirmPassword: '' }).confirmPassword,
     'Confirm your new password.'
   );
   assert.equal(
-    validateResetPasswordForm({ password: 'secret99', confirmPassword: 'different99' })
+    validateResetPasswordForm({ password: 'secret9999', confirmPassword: 'different999' })
       .confirmPassword,
     'Passwords do not match.'
   );
   assert.deepEqual(
-    validateResetPasswordForm({ password: 'secret99', confirmPassword: 'secret99' }),
+    validateResetPasswordForm({ password: 'secret9999', confirmPassword: 'secret9999' }),
     {}
   );
 });
@@ -445,7 +445,7 @@ test('Password reset form enforces validation, handles failed updateUser calls, 
   passInput.value = '123';
   confirmInput.value = '123';
   await form.dispatchEvent({ type: 'submit' });
-  assert.equal(passErr.textContent, 'Password must be at least 6 characters.');
+  assert.equal(passErr.textContent, 'Password must be at least 10 characters.');
   assert.equal(mock.getUpdateCalls().length, 0);
 
   // Valid submission while in-flight rejects duplicate submit

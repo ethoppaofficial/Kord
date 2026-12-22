@@ -7,6 +7,10 @@ import { escapeHtml, formatDateTime } from '../../lib/formatters.js';
 import { registerSessionCleanup } from '../../lib/sessionLifecycle.js';
 import { renderAdminLayout } from '../../components/AdminLayout.js';
 import { renderStatusBadge, renderEmptyState } from '../../components/Common.js';
+import {
+  renderAdminMfaSettingsHtml,
+  bindAdminMfaSettings,
+} from '../../components/AdminMfaSettings.js';
 import { showToast } from '../../components/Toast.js';
 
 let activeGovTab = 'users'; // 'users' | 'audit'
@@ -104,6 +108,8 @@ export async function renderAdminGovernancePage({ currentPath, session, rerender
         <div class="kpi-meta">Immutable append-only operational history</div>
       </div>
     </div>
+
+    ${renderAdminMfaSettingsHtml()}
 
     ${
       activeGovTab === 'users'
@@ -306,6 +312,7 @@ export async function renderAdminGovernancePage({ currentPath, session, rerender
     html: renderAdminLayout({ currentPath, innerHtml }),
     /** @param {HTMLElement} root */
     bind(root) {
+      bindAdminMfaSettings(root);
       root.querySelectorAll('[data-gov-tab]').forEach((node) => {
         const btn = /** @type {HTMLElement} */ (node);
         btn.addEventListener('click', () => {

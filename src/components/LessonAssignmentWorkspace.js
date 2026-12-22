@@ -6,7 +6,7 @@ import {
   getSignedLessonAssignmentFileUrl,
 } from '../lib/repositories/lessonAssignmentRepository.js';
 import { validateLessonAssignmentSubmission } from '../lib/validators.js';
-import { escapeHtml, formatDateTime, formatFileSize } from '../lib/formatters.js';
+import { escapeHtml, formatDateTime, formatFileSize, safeHref } from '../lib/formatters.js';
 import { registerSessionCleanup } from '../lib/sessionLifecycle.js';
 import { icon } from '../lib/icons.js';
 import { renderStatusBadge } from './Common.js';
@@ -147,7 +147,7 @@ function renderRubricAndFeedback(sub, rubric, signedUrlByFileId = {}) {
                         </div>
                         ${
                           signedUrl
-                            ? `<a href="${escapeHtml(signedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Download ${icon('externalLink', 13)}</a>`
+                            ? `<a href="${escapeHtml(safeHref(signedUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Download ${icon('externalLink', 13)}</a>`
                             : `<button type="button" class="btn btn-secondary btn-sm" data-la-sign-file="${escapeHtml(f.id)}" data-la-path="${escapeHtml(f.storagePath)}">Get link</button>`
                         }
                       </div>
@@ -334,8 +334,10 @@ export function renderLessonAssignmentWorkspace({
                           (latest.externalLinks || []).length > 0
                             ? `<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
                                 ${latest.externalLinks
-                                  .map(
-                                    (url) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">${escapeHtml(url)} ${icon('externalLink', 12)}</a>`
+                                  .map((url) =>
+                                    safeHref(url)
+                                      ? `<a href="${escapeHtml(safeHref(url))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">${escapeHtml(url)} ${icon('externalLink', 12)}</a>`
+                                      : `<span class="btn btn-secondary btn-sm" aria-disabled="true">${escapeHtml(url)}</span>`
                                   )
                                   .join('')}
                               </div>`
@@ -352,7 +354,7 @@ export function renderLessonAssignmentWorkspace({
                                         <span style="font-size:13px; font-weight:600; color:var(--color-navy);">${escapeHtml(f.originalFilename)} (${formatFileSize(f.fileSizeBytes)})</span>
                                         ${
                                           signedUrl
-                                            ? `<a href="${escapeHtml(signedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Download ${icon('externalLink', 12)}</a>`
+                                            ? `<a href="${escapeHtml(safeHref(signedUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Download ${icon('externalLink', 12)}</a>`
                                             : `<button type="button" class="btn btn-secondary btn-sm" data-la-sign-file="${escapeHtml(f.id)}" data-la-path="${escapeHtml(f.storagePath)}" data-la-aid="${escapeHtml(assignment.id)}">Get link</button>`
                                         }
                                       </div>
@@ -432,7 +434,11 @@ export function renderLessonAssignmentWorkspace({
                                           .map(
                                             (url, lIdx) => `
                                           <div class="la-file-chip">
-                                            <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="font-size:13px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(url)}</a>
+                                            ${
+                                              safeHref(url)
+                                                ? `<a href="${escapeHtml(safeHref(url))}" target="_blank" rel="noopener noreferrer" style="font-size:13px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(url)}</a>`
+                                                : `<span style="font-size:13px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(url)}</span>`
+                                            }
                                             <button type="button" class="btn btn-ghost btn-sm" data-la-rm-link="${escapeHtml(assignment.id)}" data-link-idx="${lIdx}">Remove</button>
                                           </div>
                                         `
@@ -480,7 +486,7 @@ export function renderLessonAssignmentWorkspace({
                                                 <div style="display:flex; gap:6px; align-items:center;">
                                                   ${
                                                     signedUrl
-                                                      ? `<a href="${escapeHtml(signedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Preview</a>`
+                                                      ? `<a href="${escapeHtml(safeHref(signedUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Preview</a>`
                                                       : `<button type="button" class="btn btn-secondary btn-sm" data-la-sign-file="${escapeHtml(f.id)}" data-la-path="${escapeHtml(f.storagePath)}" data-la-aid="${escapeHtml(assignment.id)}">Preview</button>`
                                                   }
                                                   <button type="button" class="btn btn-danger btn-sm" data-la-rm-file="${escapeHtml(f.id)}" data-la-path="${escapeHtml(f.storagePath)}" data-la-aid="${escapeHtml(assignment.id)}">Remove</button>
@@ -579,7 +585,11 @@ export function renderLessonAssignmentWorkspace({
                                 (ver.externalLinks || []).length > 0
                                   ? `<div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">
                                       ${ver.externalLinks
-                                        .map((lk) => `<a href="${escapeHtml(lk)}" target="_blank" rel="noopener noreferrer" style="font-size:12.5px;">${escapeHtml(lk)}</a>`)
+                                        .map((lk) =>
+                                          safeHref(lk)
+                                            ? `<a href="${escapeHtml(safeHref(lk))}" target="_blank" rel="noopener noreferrer" style="font-size:12.5px;">${escapeHtml(lk)}</a>`
+                                            : `<span style="font-size:12.5px;">${escapeHtml(lk)}</span>`
+                                        )
                                         .join('')}
                                     </div>`
                                   : ''
@@ -591,7 +601,7 @@ export function renderLessonAssignmentWorkspace({
                                         .map((f) => {
                                           const signedUrl = ui.signedUrlByFileId?.[f.id] || '';
                                           return signedUrl
-                                            ? `<a href="${escapeHtml(signedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">${escapeHtml(f.originalFilename)}</a>`
+                                            ? `<a href="${escapeHtml(safeHref(signedUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">${escapeHtml(f.originalFilename)}</a>`
                                             : `<button type="button" class="btn btn-secondary btn-sm" data-la-sign-file="${escapeHtml(f.id)}" data-la-path="${escapeHtml(f.storagePath)}" data-la-aid="${escapeHtml(assignment.id)}">${escapeHtml(f.originalFilename)} (${formatFileSize(f.fileSizeBytes)})</button>`;
                                         })
                                         .join('')}

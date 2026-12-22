@@ -82,26 +82,67 @@ export interface SupabaseAuthSessionLike {
 
 export interface SupabaseAuthLike {
   getSession(): Promise<{ data: { session: SupabaseAuthSessionLike | null }; error: SupabaseAuthErrorLike | null }>;
-  signInWithPassword(credentials: { email: string; password: string }): Promise<{
+  signInWithPassword(credentials: {
+    email: string;
+    password: string;
+    options?: { captchaToken?: string };
+  }): Promise<{
     data: { user: SupabaseAuthUserLike | null; session: SupabaseAuthSessionLike | null };
     error: SupabaseAuthErrorLike | null;
   }>;
   signUp(credentials: {
     email: string;
     password: string;
-    options?: { data?: Record<string, unknown> };
+    options?: { data?: Record<string, unknown>; captchaToken?: string };
   }): Promise<{
     data: { user: SupabaseAuthUserLike | null; session: SupabaseAuthSessionLike | null };
     error: SupabaseAuthErrorLike | null;
   }>;
   resetPasswordForEmail?(
     email: string,
-    options?: { redirectTo?: string }
+    options?: { redirectTo?: string; captchaToken?: string }
   ): Promise<{ data?: unknown; error: SupabaseAuthErrorLike | null }>;
   recoverPassword?(
     email: string,
-    options?: { redirectTo?: string }
+    options?: { redirectTo?: string; captchaToken?: string }
   ): Promise<{ data?: unknown; error: SupabaseAuthErrorLike | null }>;
+  mfa?: {
+    enroll(params: { factorType: 'totp'; friendlyName?: string }): Promise<{
+      data: {
+        id: string;
+        type: string;
+        totp: { qr_code: string; secret: string; uri: string };
+      } | null;
+      error: SupabaseAuthErrorLike | null;
+    }>;
+    listFactors(): Promise<{
+      data: {
+        all: Array<Record<string, unknown>>;
+        totp: Array<Record<string, unknown>>;
+      } | null;
+      error: SupabaseAuthErrorLike | null;
+    }>;
+    challenge(params: { factorId: string }): Promise<{
+      data: { id: string } | null;
+      error: SupabaseAuthErrorLike | null;
+    }>;
+    verify(params: { factorId: string; challengeId: string; code: string }): Promise<{
+      data: unknown;
+      error: SupabaseAuthErrorLike | null;
+    }>;
+    challengeAndVerify?(params: { factorId: string; code: string }): Promise<{
+      data: unknown;
+      error: SupabaseAuthErrorLike | null;
+    }>;
+    unenroll(params: { factorId: string }): Promise<{
+      data: unknown;
+      error: SupabaseAuthErrorLike | null;
+    }>;
+    getAuthenticatorAssuranceLevel?(): Promise<{
+      data: { currentLevel: string | null; nextLevel: string | null } | null;
+      error: SupabaseAuthErrorLike | null;
+    }>;
+  };
   signInWithOAuth?(options: {
     provider: 'google' | string;
     options?: {
@@ -169,21 +210,61 @@ export interface SupabaseClientLike {
 
 export type AppSupabaseClient = SupabaseClient | SupabaseClientLike;
 
+export interface MfaFactor {
+  id: string;
+  factorType: string;
+  friendlyName: string;
+  status: string;
+  createdAt?: string;
+}
+
+export interface MfaEnrollment {
+  factorId: string;
+  qrCode: string;
+  secret: string;
+  uri: string;
+}
+
 export interface AuthService {
   getCurrentSession: () => Promise<AuthSession | null>;
   getCurrentSessionResult?: () => Promise<SessionResolution>;
-  signIn: (creds: { email: string; password: string }) => Promise<AuthSession | null>;
+  signIn: (creds: {
+    email: string;
+    password: string;
+    captchaToken?: string;
+  }) => Promise<AuthSession | null>;
   signUp: (creds: {
     firstName: string;
     lastName: string;
     fullName?: string;
     email: string;
     password: string;
+    captchaToken?: string;
   }) => Promise<AuthSession | null>;
+  mfaListFactors?: () => Promise<MfaFactor[]>;
+  mfaEnrollTotp?: (opts?: { friendlyName?: string }) => Promise<MfaEnrollment>;
+  mfaChallenge?: (opts: { factorId: string }) => Promise<{ challengeId: string }>;
+  mfaVerify?: (opts: {
+    factorId: string;
+    challengeId: string;
+    code: string;
+  }) => Promise<unknown>;
+  mfaChallengeAndVerify?: (opts: { factorId: string; code: string }) => Promise<unknown>;
+  mfaUnenroll?: (opts: { factorId: string }) => Promise<unknown>;
+  mfaAssuranceLevel?: () => Promise<{
+    currentLevel: string | null;
+    nextLevel: string | null;
+  }>;
   signInWithGoogle: () => Promise<{ provider: string; url: string; redirectTo: string }>;
   resolveOAuthCallback: () => Promise<OAuthCallbackState>;
-  recoverPassword: (email: string) => Promise<{ sent: boolean; email: string; note: string }>;
-  requestPasswordReset: (email: string) => Promise<{ sent: boolean; email: string; note: string }>;
+  recoverPassword: (
+    email: string,
+    opts?: { captchaToken?: string }
+  ) => Promise<{ sent: boolean; email: string; note: string }>;
+  requestPasswordReset: (
+    email: string,
+    opts?: { captchaToken?: string }
+  ) => Promise<{ sent: boolean; email: string; note: string }>;
   resolvePasswordRecoverySession: () => Promise<RecoveryState>;
   updatePassword: (newPassword: string) => Promise<AuthSession | null>;
   updateOwnProfile: (profile: {

@@ -35,7 +35,7 @@ function renderPasswordField({
   name,
   label,
   autocomplete,
-  placeholder = 'At least 6 characters',
+  placeholder = 'At least 10 characters',
   errorKey,
 }) {
   return `
@@ -179,7 +179,7 @@ export function renderLoginPage({ navigate, auth = null }) {
               name: 'password',
               label: 'Password',
               autocomplete: 'current-password',
-              placeholder: 'At least 6 characters',
+              placeholder: 'Your password',
               errorKey: 'password',
             })}
 
@@ -302,7 +302,7 @@ export function renderSignupPage({ navigate, auth = null }) {
               name: 'password',
               label: 'Password',
               autocomplete: 'new-password',
-              placeholder: 'At least 6 characters',
+              placeholder: 'At least 10 characters',
               errorKey: 'password',
             })}
 
@@ -561,7 +561,7 @@ export function renderResetPasswordPage({
               name: 'password',
               label: 'New password',
               autocomplete: 'new-password',
-              placeholder: 'At least 6 characters',
+              placeholder: 'At least 10 characters',
               errorKey: 'password',
             })}
 

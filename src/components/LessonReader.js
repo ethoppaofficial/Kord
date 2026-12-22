@@ -1,4 +1,4 @@
-import { escapeHtml } from '../lib/formatters.js';
+import { escapeHtml, safeHref } from '../lib/formatters.js';
 import {
   renderEditorialLectureHtml,
   renderEditorialPracticalHtml,
@@ -186,8 +186,8 @@ export function renderLessonReaderHtml({
                           .map(
                             (fr) => `<li>
                               ${
-                                fr.url
-                                  ? `<a href="${escapeHtml(fr.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(fr.title || fr.url)}</a>`
+                                safeHref(fr.url)
+                                  ? `<a href="${escapeHtml(safeHref(fr.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(fr.title || fr.url)}</a>`
                                   : `<span>${escapeHtml(fr.title || 'Reference')}</span>`
                               }
                               ${fr.source ? ` <span style="color:var(--color-text-muted);">(${escapeHtml(fr.source)})</span>` : ''}

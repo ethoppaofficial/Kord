@@ -168,7 +168,7 @@ export function renderCourseThumbnailHtml(course, { height = '176px', alt = '' }
         alt="${escapeHtml(titleText)}"
         referrerpolicy="no-referrer"
         loading="lazy"
-        onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
+        data-img-fallback
       />
       <div class="course-thumb-fallback" style="display:none; height:100%; ${gradientStyle}">
         <div class="course-thumb-fallback-label" style="color:${theme.accent};">${escapeHtml(eyebrow)}</div>

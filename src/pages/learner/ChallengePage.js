@@ -2,7 +2,7 @@ import { getChallengeById } from '../../lib/repositories/contentRepository.js';
 import { resolveCourseHierarchy, renderHierarchyGuard } from '../../lib/courseNavigation.js';
 import { getUserSubmissions, submitChallengeEvidence } from '../../lib/repositories/submissionRepository.js';
 import { validateSubmissionForm, validateEvidenceFileContent, isValidUrl } from '../../lib/validators.js';
-import { escapeHtml, formatDateTime } from '../../lib/formatters.js';
+import { escapeHtml, formatDateTime, safeHref } from '../../lib/formatters.js';
 import { icon } from '../../lib/icons.js';
 import { renderCourseBreadcrumbs, renderCourseOutlineDrawer, bindCourseOutlineDrawer } from '../../components/CourseOutlineDrawer.js';
 import { renderStatusBadge, renderErrorState } from '../../components/Common.js';
@@ -269,8 +269,8 @@ export async function renderChallengePage({ params, session, navigate, rerender 
                   <p style="font-size:13px; color:var(--color-text-secondary);">${escapeHtml(sub.explanation)}</p>
                   ${sub.submissionText ? `<div style="padding:8px 10px; background:var(--color-bg); border:1px solid var(--color-border); border-radius:6px; font-size:12.5px; white-space:pre-line;">${escapeHtml(sub.submissionText)}</div>` : ''}
                   <div style="font-size:12px; color:var(--color-text-muted); display:flex; flex-direction:column; gap:3px;">
-                    ${sub.evidenceUrl ? `<div>Project URL: <a href="${escapeHtml(sub.evidenceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sub.evidenceUrl)}</a></div>` : ''}
-                    ${sub.repoUrl ? `<div>Repository URL: <a href="${escapeHtml(sub.repoUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sub.repoUrl)}</a></div>` : ''}
+                    ${sub.evidenceUrl ? `<div>Project URL: ${safeHref(sub.evidenceUrl) ? `<a href="${escapeHtml(safeHref(sub.evidenceUrl))}" target="_blank" rel="noopener noreferrer">${escapeHtml(sub.evidenceUrl)}</a>` : escapeHtml(sub.evidenceUrl)}</div>` : ''}
+                    ${sub.repoUrl ? `<div>Repository URL: ${safeHref(sub.repoUrl) ? `<a href="${escapeHtml(safeHref(sub.repoUrl))}" target="_blank" rel="noopener noreferrer">${escapeHtml(sub.repoUrl)}</a>` : escapeHtml(sub.repoUrl)}</div>` : ''}
                     ${sub.fileName ? `<div>File: ${escapeHtml(sub.fileName)}</div>` : ''}
                   </div>
                   ${

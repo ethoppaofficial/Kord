@@ -1,7 +1,7 @@
 import { supabase, requireSupabaseClient, resolveAuthRedirectUrl } from '../supabase.js';
 import { extractFirstName } from '../greeting.js';
 import { runSessionCleanup } from '../sessionLifecycle.js';
-import { isValidEmail } from '../validators.js';
+import { isValidEmail, MIN_PASSWORD_LENGTH } from '../validators.js';
 
 function parseRecoveryCallbackFromUrl() {
   try {
@@ -306,8 +306,8 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
     return result.session;
   }
 
-  /** @param {{ email: string; password: string }} creds */
-  async function signIn({ email, password }) {
+  /** @param {{ email: string; password: string; captchaToken?: string }} creds */
+  async function signIn({ email, password, captchaToken }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     recoveryMode = false;
     runSessionCleanup();
@@ -318,6 +318,8 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
       const { data, error } = await client.auth.signInWithPassword({
         email: cleanEmail,
         password,
+        // SEC-13 hook: only sent when a captcha widget supplied a token.
+        ...(captchaToken ? { options: { captchaToken } } : {}),
       });
       if (error) throw new Error(error.message);
       const authUser = data?.user || data?.session?.user;
@@ -330,8 +332,11 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
     }
   }
 
-  /** @param {{ firstName: string; lastName: string; fullName?: string; email: string; password: string }} creds */
-  async function signUp({ firstName, lastName, fullName, email, password }) {
+  /** @param {{ firstName: string; lastName: string; fullName?: string; email: string; password: string; captchaToken?: string }} creds */
+  async function signUp({ firstName, lastName, fullName, email, password, captchaToken }) {
+    if (!password || String(password).length < MIN_PASSWORD_LENGTH) {
+      throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+    }
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanFirst = String(firstName || '').trim();
     const cleanLast = String(lastName || '').trim();
@@ -354,6 +359,7 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
             last_name: cleanLast,
             full_name: cleanFull,
           },
+          ...(captchaToken ? { captchaToken } : {}),
         },
       });
       if (error) throw new Error(error.message);
@@ -366,8 +372,11 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
     }
   }
 
-  /** @param {string} email */
-  async function recoverPassword(email) {
+  /**
+   * @param {string} email
+   * @param {{ captchaToken?: string }} [opts]
+   */
+  async function recoverPassword(email, { captchaToken } = {}) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!isValidEmail(cleanEmail)) {
       throw new Error('Enter a valid email address.');
@@ -381,19 +390,26 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
     const authApi = /** @type {import('../../types/kord.d.ts').SupabaseAuthLike} */ (
       /** @type {unknown} */ (client.auth)
     );
+    const resetOptions = {
+      redirectTo,
+      ...(captchaToken ? { captchaToken } : {}),
+    };
     const result =
       typeof authApi?.resetPasswordForEmail === 'function'
-        ? await authApi.resetPasswordForEmail(cleanEmail, { redirectTo })
+        ? await authApi.resetPasswordForEmail(cleanEmail, resetOptions)
         : typeof authApi?.recoverPassword === 'function'
-          ? await authApi.recoverPassword(cleanEmail, { redirectTo })
+          ? await authApi.recoverPassword(cleanEmail, resetOptions)
           : null;
     if (result?.error) throw new Error(result.error.message);
     return { sent: true, email: cleanEmail, note: neutralNote };
   }
 
-  /** @param {string} email */
-  async function requestPasswordReset(email) {
-    return recoverPassword(email);
+  /**
+   * @param {string} email
+   * @param {{ captchaToken?: string }} [opts]
+   */
+  async function requestPasswordReset(email, opts = {}) {
+    return recoverPassword(email, opts);
   }
 
   async function signInWithGoogle() {
@@ -709,8 +725,8 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
   /** @param {string} newPassword */
   async function updatePassword(newPassword) {
     const cleanPassword = String(newPassword || '');
-    if (cleanPassword.length < 6) {
-      throw new Error('Password must be at least 6 characters.');
+    if (cleanPassword.length < MIN_PASSWORD_LENGTH) {
+      throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
     }
     if (cleanPassword.length > 128) {
       throw new Error('Password must be 128 characters or fewer.');
@@ -873,11 +889,132 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
     return theme;
   }
 
+  // -------------------------------------------------------------------
+  // SEC-06: TOTP MFA enrollment capability (admin account hardening).
+  // Enrollment/verification only — nothing here enforces AAL2 or blocks
+  // sign-in, so enrolling (or not) can never lock the admin out. AAL2
+  // enforcement is a separate, deliberate follow-up decision.
+  // -------------------------------------------------------------------
+  function getMfaApi() {
+    const client = getSupabaseClient();
+    const mfa = client.auth?.mfa;
+    if (!mfa || typeof mfa.enroll !== 'function' || typeof mfa.listFactors !== 'function') {
+      throw new Error('Multi-factor authentication is unavailable in this environment.');
+    }
+    return mfa;
+  }
+
+  /** @returns {Promise<import('../../types/kord.d.ts').MfaFactor[]>} */
+  async function mfaListFactors() {
+    const { data, error } = await getMfaApi().listFactors();
+    if (error) throw new Error(error.message);
+    const factors = Array.isArray(data?.all) ? data.all : [];
+    return factors.map((f) => ({
+      id: String(f.id || ''),
+      factorType: String(f.factor_type || f.factorType || 'totp'),
+      friendlyName: String(f.friendly_name || f.friendlyName || ''),
+      status: String(f.status || ''),
+      createdAt: f.created_at ? String(f.created_at) : undefined,
+    }));
+  }
+
+  /**
+   * Starts TOTP enrollment. The returned factor is UNVERIFIED until
+   * mfaChallengeAndVerify succeeds with a code from the authenticator.
+   * @param {{ friendlyName?: string }} [opts]
+   * @returns {Promise<import('../../types/kord.d.ts').MfaEnrollment>}
+   */
+  async function mfaEnrollTotp({ friendlyName = 'Kord admin' } = {}) {
+    const { data, error } = await getMfaApi().enroll({
+      factorType: 'totp',
+      friendlyName,
+    });
+    if (error) throw new Error(error.message);
+    if (!data?.id || !data?.totp?.secret) {
+      throw new Error('MFA enrollment did not return a TOTP secret.');
+    }
+    return {
+      factorId: String(data.id),
+      qrCode: String(data.totp.qr_code || ''),
+      secret: String(data.totp.secret),
+      uri: String(data.totp.uri || ''),
+    };
+  }
+
+  /** @param {{ factorId: string }} opts */
+  async function mfaChallenge({ factorId }) {
+    const { data, error } = await getMfaApi().challenge({ factorId });
+    if (error) throw new Error(error.message);
+    return { challengeId: String(data?.id || '') };
+  }
+
+  /** @param {{ factorId: string; challengeId: string; code: string }} opts */
+  async function mfaVerify({ factorId, challengeId, code }) {
+    const cleanCode = String(code || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new Error('Enter the 6-digit code from your authenticator app.');
+    }
+    const { data, error } = await getMfaApi().verify({
+      factorId,
+      challengeId,
+      code: cleanCode,
+    });
+    if (error) throw new Error(error.message);
+    return data || null;
+  }
+
+  /** @param {{ factorId: string; code: string }} opts */
+  async function mfaChallengeAndVerify({ factorId, code }) {
+    const cleanCode = String(code || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new Error('Enter the 6-digit code from your authenticator app.');
+    }
+    const mfa = getMfaApi();
+    if (typeof mfa.challengeAndVerify === 'function') {
+      const { data, error } = await mfa.challengeAndVerify({
+        factorId,
+        code: cleanCode,
+      });
+      if (error) throw new Error(error.message);
+      return data || null;
+    }
+    const { challengeId } = await mfaChallenge({ factorId });
+    return mfaVerify({ factorId, challengeId, code: cleanCode });
+  }
+
+  /** @param {{ factorId: string }} opts */
+  async function mfaUnenroll({ factorId }) {
+    const { data, error } = await getMfaApi().unenroll({ factorId });
+    if (error) throw new Error(error.message);
+    return data || null;
+  }
+
+  /** @returns {Promise<{ currentLevel: string | null; nextLevel: string | null }>} */
+  async function mfaAssuranceLevel() {
+    const mfa = getMfaApi();
+    if (typeof mfa.getAuthenticatorAssuranceLevel !== 'function') {
+      return { currentLevel: null, nextLevel: null };
+    }
+    const { data, error } = await mfa.getAuthenticatorAssuranceLevel();
+    if (error) throw new Error(error.message);
+    return {
+      currentLevel: data?.currentLevel || null,
+      nextLevel: data?.nextLevel || null,
+    };
+  }
+
   return {
     getCurrentSession,
     getCurrentSessionResult,
     signIn,
     signUp,
+    mfaListFactors,
+    mfaEnrollTotp,
+    mfaChallenge,
+    mfaVerify,
+    mfaChallengeAndVerify,
+    mfaUnenroll,
+    mfaAssuranceLevel,
     signInWithGoogle,
     resolveOAuthCallback,
     recoverPassword,
@@ -909,6 +1046,13 @@ export const saveThemePreference = defaultAuthService.saveThemePreference;
 export const signOut = defaultAuthService.signOut;
 export const isPasswordRecoveryMode = defaultAuthService.isPasswordRecoveryMode;
 export const subscribeAuthChanges = defaultAuthService.subscribeAuthChanges;
+export const mfaListFactors = defaultAuthService.mfaListFactors;
+export const mfaEnrollTotp = defaultAuthService.mfaEnrollTotp;
+export const mfaChallenge = defaultAuthService.mfaChallenge;
+export const mfaVerify = defaultAuthService.mfaVerify;
+export const mfaChallengeAndVerify = defaultAuthService.mfaChallengeAndVerify;
+export const mfaUnenroll = defaultAuthService.mfaUnenroll;
+export const mfaAssuranceLevel = defaultAuthService.mfaAssuranceLevel;
 
 // =========================================================================
 // Protected Admin User Governance & Audit History APIs

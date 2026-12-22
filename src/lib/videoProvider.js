@@ -144,8 +144,26 @@ export function normalizeVideoEntry(input) {
  */
 export function renderVideoPlayerHtml(video, index = 0) {
   const adapter = VIDEO_PROVIDERS[video?.provider || 'youtube'];
-  const embedUrl = video?.embedUrl || (adapter ? adapter.buildEmbedUrl(video?.videoId) : null);
-  const watchUrl = video?.url || (adapter ? adapter.buildWatchUrl(video?.videoId) : '');
+  // SEC-10: never trust stored embedUrl/url at render time. Rebuild both
+  // URLs from a validated 11-character video ID; a stored URL is only
+  // used as a source to extract (and host-validate) that ID.
+  let validatedVideoId = '';
+  if (adapter) {
+    if (adapter.buildEmbedUrl(video?.videoId)) {
+      validatedVideoId = String(video.videoId);
+    } else {
+      for (const candidate of [video?.url, video?.embedUrl, video?.originalUrl]) {
+        if (!candidate) continue;
+        const parsed = adapter.parseUrl(String(candidate));
+        if (parsed.valid) {
+          validatedVideoId = parsed.videoId;
+          break;
+        }
+      }
+    }
+  }
+  const embedUrl = adapter ? adapter.buildEmbedUrl(validatedVideoId) : null;
+  const watchUrl = adapter ? adapter.buildWatchUrl(validatedVideoId) : '';
   const title = video?.title || `Video ${index + 1}`;
   const isRestricted = Boolean(video?.embedRestricted || !embedUrl);
 
@@ -196,6 +214,7 @@ export function renderVideoPlayerHtml(video, index = 0) {
                 title="${escapeHtml(title)}"
                 loading="lazy"
                 referrerpolicy="strict-origin-when-cross-origin"
+                sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
                 allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowfullscreen
               ></iframe>

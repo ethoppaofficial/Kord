@@ -1223,7 +1223,7 @@ export function renderSkillCoverHtml(skill, { variant = 'card', alt = '' } = {})
         alt="${escapeHtml(titleText)}"
         referrerpolicy="no-referrer"
         loading="lazy"
-        onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
+        data-img-fallback
       />
       <div class="skill-cover-fallback" style="display:none; ${gradientStyle}">
         <div class="course-thumb-fallback-label" style="color:${palette.accent};">${escapeHtml(categoryLabel)}</div>
