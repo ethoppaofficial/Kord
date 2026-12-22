@@ -71,7 +71,7 @@
                 "<main>",
                 "<section>"
               ],
-              "correctIndex": 1,
+              "correctIndex": null,
               "explanation": "A single <main> landmark lets screen readers skip repeated navigation and jump straight to primary content."
             }
           ],

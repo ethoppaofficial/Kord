@@ -68,7 +68,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'Which CSS property ensures padding and borders are included inside an element’s declared width?',
         options: ['display: inline-block', 'box-sizing: border-box', 'overflow: hidden', 'position: relative'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: 'box-sizing: border-box keeps width/height inclusive of padding and border, preventing unexpected overflow.',
       },
       {
@@ -77,7 +77,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'What is the primary benefit of semantic HTML landmarks like <main> and <nav>?',
         options: ['Automatic dark-mode styling', 'Keyboard and screen-reader navigation structure', 'Faster JavaScript execution'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: 'Assistive technologies expose semantic landmarks so users can jump straight to navigation or main content.',
       },
       {
@@ -86,7 +86,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'When should you prefer CSS Grid over Flexbox?',
         options: ['Aligning items strictly along a single horizontal row', 'Designing a two-dimensional layout with both columns and rows', 'Animating hover colours'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: 'CSS Grid excels at 2D column-and-row alignment; Flexbox excels at 1D distribution.',
       },
       {
@@ -95,7 +95,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'Why should an icon that sits next to already-descriptive button text have alt=""?',
         options: ['To skip redundant screen-reader announcements', 'To hide the icon visually', 'To reduce file size'],
-        correctIndex: 0,
+        correctIndex: null,
         explanation: 'Empty alt="" marks an image as decorative so assistive technology does not read redundant noise.',
       },
     ],
@@ -119,7 +119,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'Which method avoids Cross-Site Scripting (XSS) when inserting user-submitted text into a card?',
         options: ['element.innerHTML = userText', 'element.textContent = userText', 'document.write(userText)'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: 'textContent treats strings strictly as literal text and never parses embedded HTML or <script> tags.',
       },
       {
@@ -128,7 +128,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'How do you handle clicks on dynamically rendered list buttons without binding a listener to each button?',
         options: ['Inline onclick strings', 'Event delegation on the parent container using e.target.closest()', 'setInterval polling'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: 'Delegated listeners on a stable parent inspect e.target.closest(...) and survive re-renders cleanly.',
       },
       {
@@ -137,7 +137,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'In an accessible HTML form, how should a custom validation error be communicated?',
         options: ['Turn the border red with no text', 'Show clear inline text next to the field and pair every input with a <label>', 'Use a browser alert() dialog on every keystroke'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: 'Inline error messages paired with labelled fields satisfy WCAG AA non-colour-only error communication.',
       },
     ],
@@ -161,7 +161,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'Which meta tag is required for mobile browsers to honour responsive CSS media queries cleanly?',
         options: ['<meta name="robots" content="index">', '<meta name="viewport" content="width=device-width, initial-scale=1.0">', '<meta charset="ASCII">'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: 'Without width=device-width, mobile browsers zoom out to a simulated ~980px desktop viewport.',
       },
       {
@@ -170,7 +170,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'What happens if a CSS file uses root-absolute /styles/main.css when deployed under https://user.github.io/site-name/?',
         options: ['It resolves relative to the domain root and breaks with a 404', 'It loads twice as fast', 'GitHub automatically rewrites it'],
-        correctIndex: 0,
+        correctIndex: null,
         explanation: 'Relative paths (./styles/main.css) work consistently across root domains and project sub-paths.',
       },
       {
@@ -179,7 +179,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'Which JavaScript expression creates a sorted copy of an array without mutating the original?',
         options: ['items.sort()', 'items.slice().sort((a, b) => a.price - b.price)', 'items.filter(Boolean)'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: '.slice() creates a shallow copy first because Array.prototype.sort() mutates arrays in place.',
       },
       {
@@ -188,7 +188,7 @@ export function buildFrontendCourse({ buildLesson, buildActivity, addAssessment 
         marks: 2,
         prompt: 'Does passing this exam alone award Verified practical competence?',
         options: ['Yes, 100%', 'No—practical competence requires building and earning approval on the responsive business website project'],
-        correctIndex: 1,
+        correctIndex: null,
         explanation: 'Quizzes measure conceptual understanding; practical competence requires reviewed implementation evidence.',
       },
     ],
