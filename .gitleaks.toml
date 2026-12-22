@@ -1,0 +1,15 @@
+title = "Kord gitleaks config"
+
+[extend]
+useDefault = true
+
+# The Supabase anon/publishable key is public by design (it ships in
+# every visitor's browser bundle and is governed by RLS). Allowlist
+# only lines that assign it to its public env var name; any other
+# credential-shaped value anywhere still fails the scan.
+[[allowlists]]
+description = "Public Supabase anon key assignment"
+regexTarget = "line"
+regexes = [
+  '''VITE_SUPABASE_ANON_KEY\s*=''',
+]

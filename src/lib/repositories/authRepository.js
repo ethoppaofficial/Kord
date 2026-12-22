@@ -890,10 +890,12 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
   }
 
   // -------------------------------------------------------------------
-  // SEC-06: TOTP MFA enrollment capability (admin account hardening).
-  // Enrollment/verification only — nothing here enforces AAL2 or blocks
-  // sign-in, so enrolling (or not) can never lock the admin out. AAL2
-  // enforcement is a separate, deliberate follow-up decision.
+  // SEC-06: TOTP MFA for the admin account. AAL2 is enforced in the
+  // database (is_admin() requires auth.jwt aal='aal2') and the app
+  // shell challenges an aal1 admin session before rendering admin
+  // pages. Break-glass: project owner deletes the factor in the
+  // Supabase dashboard (Authentication -> Users), then is_admin()
+  // must be temporarily relaxed by SQL if access is still blocked.
   // -------------------------------------------------------------------
   function getMfaApi() {
     const client = getSupabaseClient();

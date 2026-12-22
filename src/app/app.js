@@ -341,6 +341,105 @@ export function mountApp(rootEl, options = {}) {
     }, 250);
   }
 
+  /**
+   * SEC-06 AAL2 enforcement (UI half): an admin session that has only
+   * completed password/OAuth sign-in (aal1) but has a verified TOTP
+   * factor (nextLevel aal2) must complete the MFA challenge before any
+   * admin page renders. The database enforces the same rule in
+   * is_admin(), so bypassing this screen gains no admin data.
+   * Returns true when the challenge screen was rendered.
+   * @param {import('../types/kord.d.ts').AuthSession} session
+   * @param {string} pathname
+   */
+  async function renderAdminMfaChallengeIfNeeded(session, pathname) {
+    if (typeof auth.mfaAssuranceLevel !== 'function') return false;
+    let assurance;
+    try {
+      assurance = await auth.mfaAssuranceLevel();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      // Mock/test environments without an MFA API: nothing to challenge.
+      if (/unavailable/i.test(message)) return false;
+      assurance = { currentLevel: 'aal1', nextLevel: 'aal2' };
+    }
+    if (
+      assurance?.currentLevel === 'aal2' ||
+      assurance?.nextLevel !== 'aal2'
+    ) {
+      return false;
+    }
+
+    rootEl.innerHTML = renderAppLayout({
+      session,
+      currentPath: pathname,
+      contentHtml: `
+        <section class="card" aria-label="Administrator multi-factor verification" style="max-width:440px;margin:40px auto;">
+          <h1 style="margin-top:0;">Verify it's you</h1>
+          <p>Administrator access requires a second factor. Enter the 6-digit code from your authenticator app.</p>
+          <label class="field-label" for="admin-mfa-challenge-code">Authenticator code</label>
+          <input class="input" id="admin-mfa-challenge-code" inputmode="numeric" autocomplete="one-time-code"
+            pattern="[0-9]{6}" maxlength="6" placeholder="123456" />
+          <div class="field-error" id="admin-mfa-challenge-error" role="alert" style="margin-top:8px;"></div>
+          <div style="display:flex;gap:8px;margin-top:16px;">
+            <button type="button" class="btn btn-primary" id="admin-mfa-challenge-verify">Verify</button>
+            <button type="button" class="btn btn-ghost" id="admin-mfa-challenge-signout">Sign out</button>
+          </div>
+        </section>`,
+    });
+    bindShellEvents();
+
+    const codeInput = /** @type {HTMLInputElement | null} */ (
+      rootEl.querySelector('#admin-mfa-challenge-code')
+    );
+    const errorEl = rootEl.querySelector('#admin-mfa-challenge-error');
+    const verifyBtn = /** @type {HTMLButtonElement | null} */ (
+      rootEl.querySelector('#admin-mfa-challenge-verify')
+    );
+    codeInput?.focus?.();
+
+    const submit = async () => {
+      const code = String(codeInput?.value || '').replace(/\s+/g, '');
+      if (errorEl) errorEl.textContent = '';
+      if (verifyBtn) verifyBtn.disabled = true;
+      try {
+        if (
+          typeof auth.mfaListFactors !== 'function' ||
+          typeof auth.mfaChallengeAndVerify !== 'function'
+        ) {
+          throw new Error('Multi-factor authentication is unavailable in this environment.');
+        }
+        const factors = await auth.mfaListFactors();
+        const factor = factors.find((f) => f.status === 'verified');
+        if (!factor) {
+          throw new Error('No verified authenticator factor is enrolled for this account.');
+        }
+        await auth.mfaChallengeAndVerify({ factorId: factor.id, code });
+        showToast('Identity verified.', 'success');
+        await renderCurrentRoute({ animateRoute: true });
+      } catch (err) {
+        if (errorEl) {
+          errorEl.textContent =
+            err instanceof Error ? err.message : 'Verification failed. Try again.';
+        }
+        if (verifyBtn) verifyBtn.disabled = false;
+        codeInput?.focus?.();
+        codeInput?.select?.();
+      }
+    };
+
+    verifyBtn?.addEventListener('click', submit);
+    codeInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submit();
+      }
+    });
+    rootEl
+      .querySelector('#admin-mfa-challenge-signout')
+      ?.addEventListener('click', () => performSignOut());
+    return true;
+  }
+
   async function renderCurrentRoute({ silent = false, animateRoute = false } = {}) {
     if (destroyed) return;
     const seq = ++renderSeq;
@@ -520,6 +619,14 @@ export function mountApp(rootEl, options = {}) {
         });
         bindShellEvents();
         return;
+      }
+
+      // Admin at aal1 with a verified factor must complete MFA first.
+      if (matched.route.access === 'admin' && role === 'admin' && session) {
+        if (await renderAdminMfaChallengeIfNeeded(session, pathname)) {
+          return;
+        }
+        if (seq !== renderSeq || destroyed) return;
       }
 
       // Admin attempting to access Learner-only routes (Explore, Opportunities, Dashboard, etc.)

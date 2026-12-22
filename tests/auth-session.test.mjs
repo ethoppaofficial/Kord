@@ -678,3 +678,41 @@ test('SEC-14: normal sign-out uses explicit local scope', async () => {
   assert.deepEqual(signOutArgs, [{ scope: 'local' }]);
   assert.equal(await auth.getCurrentSession(), null);
 });
+
+test('SEC-06: admin at aal1 gets MFA challenge before admin pages, aal2 proceeds', async () => {
+  const client = db.createClient();
+  const auth = createAuthService({ supabaseClient: client });
+  await auth.signIn({ email: ADMIN_EMAIL, password: ADMIN_PASS });
+
+  let level = 'aal1';
+  auth.mfaAssuranceLevel = async () => ({
+    currentLevel: level,
+    nextLevel: 'aal2',
+  });
+  auth.mfaListFactors = async () => [
+    { id: 'factor-1', factorType: 'totp', friendlyName: 'Kord admin', status: 'verified' },
+  ];
+  auth.mfaChallengeAndVerify = async ({ factorId, code }) => {
+    assert.equal(factorId, 'factor-1');
+    assert.equal(code, '123456');
+    level = 'aal2';
+    return null;
+  };
+
+  resetLocation('/admin');
+  const { rootEl, ctrl } = mountTestApp({ auth, supabaseClient: client });
+  await ctrl.ready;
+  assert.ok(rootEl.innerHTML.includes("Verify it's you"));
+  assert.ok(rootEl.innerHTML.includes('admin-mfa-challenge-code'));
+
+  const codeInput = rootEl.querySelector('#admin-mfa-challenge-code');
+  assert.ok(codeInput);
+  codeInput.value = '123456';
+  const verifyBtn = rootEl.querySelector('#admin-mfa-challenge-verify');
+  assert.ok(verifyBtn);
+  await verifyBtn.click();
+  await flushMicrotasks();
+
+  assert.ok(!rootEl.innerHTML.includes('admin-mfa-challenge-code'));
+  assert.equal(window.location.pathname, '/admin');
+});
