@@ -150,7 +150,7 @@ export function renderVideoPlayerHtml(video, index = 0) {
   let validatedVideoId = '';
   if (adapter) {
     if (adapter.buildEmbedUrl(video?.videoId)) {
-      validatedVideoId = String(video.videoId);
+      validatedVideoId = String(video?.videoId);
     } else {
       for (const candidate of [video?.url, video?.embedUrl, video?.originalUrl]) {
         if (!candidate) continue;

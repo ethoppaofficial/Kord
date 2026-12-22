@@ -139,6 +139,7 @@ export function mountApp(rootEl, options = {}) {
    * @returns {Promise<import('../types/kord.d.ts').SessionResolution>}
    */
   async function resolveSessionWithRetry() {
+    /** @returns {Promise<import('../types/kord.d.ts').SessionResolution>} */
     const attempt = async () => {
       if (typeof auth.getCurrentSessionResult === 'function') {
         return auth.getCurrentSessionResult();
@@ -157,6 +158,7 @@ export function mountApp(rootEl, options = {}) {
       }
     };
 
+    /** @type {import('../types/kord.d.ts').SessionResolution} */
     let result;
     try {
       result = await attempt();

@@ -25,6 +25,7 @@ export function safeHref(value) {
   if (!raw) return '';
   // Reject whitespace/control characters anywhere (scheme smuggling
   // such as "java\tscript:" or leading-space tricks) and HTML breakers.
+  // eslint-disable-next-line no-control-regex -- intentional: control chars are the attack
   if (/[\s\u0000-\u001f\u007f<>"'`\\]/.test(raw)) return '';
   let parsed;
   try {

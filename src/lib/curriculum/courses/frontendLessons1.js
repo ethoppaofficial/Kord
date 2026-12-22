@@ -5,10 +5,21 @@
  */
 
 /**
+ * SEC-01: bundled knowledge-check answers are redacted (`correctIndex: null`);
+ * real answer keys live server-side only. Widen the lesson input accepted here
+ * so `LessonBlock.correctIndex` may be `null` without restoring any answers.
+ * @typedef {Omit<import('../../../types/kord.d.ts').LessonBlock, 'correctIndex'> & { correctIndex?: number | null }} RedactedLessonBlock
+ * @typedef {Omit<Partial<import('../../../types/kord.d.ts').Lesson>, 'blocks'> & { id: string; position: number; title: string; blocks?: RedactedLessonBlock[] }} RedactedLessonInput
+ * @typedef {(lesson: RedactedLessonInput) => import('../../../types/kord.d.ts').Lesson} RedactedBuildLesson
+ */
+
+/**
  * @param {import('../../../types/kord.d.ts').CourseBuilderHelpers['buildLesson']} buildLesson
  * @param {import('../../../types/kord.d.ts').CourseBuilderHelpers['buildActivity']} buildActivity
  */
 export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
+  // Same runtime builder, typed for the redacted (`correctIndex: null`) inputs above.
+  const buildRedactedLesson = /** @type {RedactedBuildLesson} */ (/** @type {unknown} */ (buildLesson));
   return [
     {
       id: 'ph-fe-1',
@@ -36,7 +47,7 @@ export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
         }),
       ],
       lessons: [
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-1-1',
           position: 1,
           title: 'How the Web Works: Browsers, HTTP, and Rendering',
@@ -131,7 +142,7 @@ export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
           ],
           completionCriteria: 'Read the rendering cycle guide, complete the DevTools waterfall exercise, and answer all 3 assessment questions.',
         }),
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-1-2',
           position: 2,
           title: 'Project Folder Hygiene & Browser DevTools',
@@ -250,7 +261,7 @@ export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
         }),
       ],
       lessons: [
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-2-1',
           position: 1,
           title: 'Document Anatomy, Landmarks, and Semantic Tags',
@@ -336,7 +347,7 @@ export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
           ],
           completionCriteria: 'Build and tab-test a semantic HTML5 skeleton and pass all 3 assessment questions.',
         }),
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-2-2',
           position: 2,
           title: 'Links, Images, Lists, and Accessible Tables',
@@ -451,7 +462,7 @@ export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
         }),
       ],
       lessons: [
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-3-1',
           position: 1,
           title: 'Cascade, Specificity, and CSS Custom Properties',
@@ -543,7 +554,7 @@ export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
           ],
           completionCriteria: 'Build a tokenised class-based stylesheet and answer all 3 assessment questions.',
         }),
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-3-2',
           position: 2,
           title: 'The CSS Box Model, Typography, and Colour Contrast',
@@ -658,7 +669,7 @@ export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
         }),
       ],
       lessons: [
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-4-1',
           position: 1,
           title: 'Flexbox Alignment & Navigation Bars',
@@ -739,7 +750,7 @@ export function buildFrontendPhasesPart1(buildLesson, buildActivity) {
           ],
           completionCriteria: 'Build a wrapping responsive header and pass all 3 assessment questions.',
         }),
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-4-2',
           position: 2,
           title: 'CSS Grid, Fluid Sizing, and Mobile-First Breakpoints',

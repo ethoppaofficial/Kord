@@ -40,18 +40,28 @@ export function renderAdminMfaSettingsHtml() {
  * @param {{ auth?: Partial<import('../types/kord.d.ts').AuthService> | null }} [opts]
  */
 export function bindAdminMfaSettings(root, { auth = null } = {}) {
-  const body = root.querySelector('#admin-mfa-body');
-  if (!body) return;
+  const bodyEl = root.querySelector('#admin-mfa-body');
+  if (!bodyEl) return;
+  const body = /** @type {HTMLElement} */ (bodyEl);
 
-  const listFactors = auth?.mfaListFactors || mfaListFactors;
-  const enrollTotp = auth?.mfaEnrollTotp || mfaEnrollTotp;
-  const challengeAndVerify = auth?.mfaChallengeAndVerify || mfaChallengeAndVerify;
-  const unenroll = auth?.mfaUnenroll || mfaUnenroll;
+  const listFactors = /** @type {NonNullable<import('../types/kord.d.ts').AuthService['mfaListFactors']>} */ (
+    auth?.mfaListFactors || mfaListFactors
+  );
+  const enrollTotp = /** @type {NonNullable<import('../types/kord.d.ts').AuthService['mfaEnrollTotp']>} */ (
+    auth?.mfaEnrollTotp || mfaEnrollTotp
+  );
+  const challengeAndVerify = /** @type {NonNullable<import('../types/kord.d.ts').AuthService['mfaChallengeAndVerify']>} */ (
+    auth?.mfaChallengeAndVerify || mfaChallengeAndVerify
+  );
+  const unenroll = /** @type {NonNullable<import('../types/kord.d.ts').AuthService['mfaUnenroll']>} */ (
+    auth?.mfaUnenroll || mfaUnenroll
+  );
 
   /** @type {{ factorId: string; qrCode: string; secret: string } | null} */
   let pendingEnrollment = null;
   let busy = false;
 
+  /** @param {string} message */
   function renderError(message) {
     body.innerHTML = `
       <p role="alert" style="color:var(--color-red);">${escapeHtml(message)}</p>

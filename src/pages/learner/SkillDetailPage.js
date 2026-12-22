@@ -63,10 +63,12 @@ export async function renderSkillDetailPage({ params, session, navigate, rerende
       ? await Promise.all(
           enrollments
             .filter((e) => courses.some((c) => c.id === e.courseId))
-            .map(async (e) => [
-              e.courseId,
-              await getLearnerCourseAssignmentSubmissions(e.courseId, userId),
-            ])
+            .map(async (e) =>
+              /** @type {[string, import('../../types/kord.d.ts').LessonAssignmentSubmission[]]} */ ([
+                e.courseId,
+                await getLearnerCourseAssignmentSubmissions(e.courseId, userId),
+              ])
+            )
         )
       : []
   );

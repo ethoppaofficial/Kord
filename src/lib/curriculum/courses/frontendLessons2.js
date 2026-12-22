@@ -4,10 +4,21 @@
  */
 
 /**
+ * SEC-01: bundled knowledge-check answers are redacted (`correctIndex: null`);
+ * real answer keys live server-side only. Widen the lesson input accepted here
+ * so `LessonBlock.correctIndex` may be `null` without restoring any answers.
+ * @typedef {Omit<import('../../../types/kord.d.ts').LessonBlock, 'correctIndex'> & { correctIndex?: number | null }} RedactedLessonBlock
+ * @typedef {Omit<Partial<import('../../../types/kord.d.ts').Lesson>, 'blocks'> & { id: string; position: number; title: string; blocks?: RedactedLessonBlock[] }} RedactedLessonInput
+ * @typedef {(lesson: RedactedLessonInput) => import('../../../types/kord.d.ts').Lesson} RedactedBuildLesson
+ */
+
+/**
  * @param {import('../../../types/kord.d.ts').CourseBuilderHelpers['buildLesson']} buildLesson
  * @param {import('../../../types/kord.d.ts').CourseBuilderHelpers['buildActivity']} buildActivity
  */
 export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
+  // Same runtime builder, typed for the redacted (`correctIndex: null`) inputs above.
+  const buildRedactedLesson = /** @type {RedactedBuildLesson} */ (/** @type {unknown} */ (buildLesson));
   return [
     {
       id: 'ph-fe-5',
@@ -35,7 +46,7 @@ export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
         }),
       ],
       lessons: [
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-5-1',
           position: 1,
           title: 'Values, Scope, Conditionals, and Functions',
@@ -116,7 +127,7 @@ export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
           ],
           completionCriteria: 'Implement pure calculator/formatter functions with edge-case tests and pass all 3 questions.',
         }),
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-5-2',
           position: 2,
           title: 'Objects, Arrays, and Declarative Array Methods',
@@ -229,7 +240,7 @@ export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
         }),
       ],
       lessons: [
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-6-1',
           position: 1,
           title: 'Querying Nodes, Events, and Accessible State Updates',
@@ -301,7 +312,7 @@ export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
           ],
           completionCriteria: 'Build the accessible disclosure toggle with safe `textContent` output and pass all 3 questions.',
         }),
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-6-2',
           position: 2,
           title: 'Event Delegation & Dynamic Rendering Loops',
@@ -401,7 +412,7 @@ export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
         }),
       ],
       lessons: [
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-7-1',
           position: 1,
           title: 'Accessible Form Structure & Native Input Types',
@@ -473,7 +484,7 @@ export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
           ],
           completionCriteria: 'Author the accessible inquiry markup and answer all 3 assessment questions.',
         }),
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-7-2',
           position: 2,
           title: 'Client-Side Validation & Helpful Error Messaging',
@@ -574,7 +585,7 @@ export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
         }),
       ],
       lessons: [
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-8-1',
           position: 1,
           title: 'Metadata, Asset Optimisation, and Pre-Launch QA',
@@ -652,7 +663,7 @@ export function buildFrontendPhasesPart2(buildLesson, buildActivity) {
           ],
           completionCriteria: 'Complete the 4-point QA audit log and pass all 3 assessment questions.',
         }),
-        buildLesson({
+        buildRedactedLesson({
           id: 'les-fe-8-2',
           position: 2,
           title: 'Deploying Static Sites & Managing Clean Releases',

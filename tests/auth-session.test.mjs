@@ -583,7 +583,7 @@ test('SEC-14: session resolution distinguishes transient errors from genuine sig
   const sessionErrorAuth = createAuthService({
     supabaseClient: makeClient({ sessionError: { message: 'network unavailable' } }),
   });
-  assert.equal((await sessionErrorAuth.getCurrentSessionResult())?.status, 'error');
+  assert.equal((await sessionErrorAuth.getCurrentSessionResult?.())?.status, 'error');
   assert.equal(await sessionErrorAuth.getCurrentSession(), null);
 
   const profileErrorAuth = createAuthService({
@@ -591,19 +591,19 @@ test('SEC-14: session resolution distinguishes transient errors from genuine sig
       profileResult: { data: null, error: { message: 'Internal Error' } },
     }),
   });
-  assert.equal((await profileErrorAuth.getCurrentSessionResult())?.status, 'error');
+  assert.equal((await profileErrorAuth.getCurrentSessionResult?.())?.status, 'error');
 
   const missingProfileAuth = createAuthService({
     supabaseClient: makeClient({
       profileResult: { data: null, error: { code: 'PGRST116', message: 'No rows' } },
     }),
   });
-  assert.equal((await missingProfileAuth.getCurrentSessionResult())?.status, 'signed_out');
+  assert.equal((await missingProfileAuth.getCurrentSessionResult?.())?.status, 'signed_out');
 
   const signedOutAuth = createAuthService({
     supabaseClient: makeClient({ hasSession: false }),
   });
-  assert.equal((await signedOutAuth.getCurrentSessionResult())?.status, 'signed_out');
+  assert.equal((await signedOutAuth.getCurrentSessionResult?.())?.status, 'signed_out');
 });
 
 test('SEC-14: transient verification failure keeps the learner signed in and coalesces concurrent checks', async () => {
@@ -669,10 +669,14 @@ test('SEC-14: normal sign-out uses explicit local scope', async () => {
   const originalSignOut = client.auth.signOut.bind(client.auth);
   /** @type {unknown[]} */
   const signOutArgs = [];
-  client.auth.signOut = async (options) => {
-    signOutArgs.push(options);
-    return originalSignOut(options);
-  };
+  client.auth.signOut = /** @type {typeof client.auth.signOut} */ (
+    /** @type {unknown} */ (
+      async (/** @type {unknown} */ options) => {
+        signOutArgs.push(options);
+        return originalSignOut(/** @type {never} */ (options));
+      }
+    )
+  );
 
   await auth.signOut();
   assert.deepEqual(signOutArgs, [{ scope: 'local' }]);

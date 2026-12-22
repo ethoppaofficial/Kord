@@ -68,10 +68,12 @@ export async function renderExplorePage({ session, supabaseClient }) {
     await Promise.all(
       enrollments
         .filter((e) => allCourses.some((c) => c.id === e.courseId))
-        .map(async (e) => [
-          e.courseId,
-          await getLearnerCourseAssignmentSubmissions(e.courseId, userId, supabaseClient),
-        ])
+        .map(async (e) =>
+          /** @type {[string, import('../../types/kord.d.ts').LessonAssignmentSubmission[]]} */ ([
+            e.courseId,
+            await getLearnerCourseAssignmentSubmissions(e.courseId, userId, supabaseClient),
+          ])
+        )
     )
   );
 

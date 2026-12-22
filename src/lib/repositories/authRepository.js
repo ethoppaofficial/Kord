@@ -913,8 +913,8 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
     const factors = Array.isArray(data?.all) ? data.all : [];
     return factors.map((f) => ({
       id: String(f.id || ''),
-      factorType: String(f.factor_type || f.factorType || 'totp'),
-      friendlyName: String(f.friendly_name || f.friendlyName || ''),
+      factorType: String(f.factor_type || /** @type {any} */ (f).factorType || 'totp'),
+      friendlyName: String(f.friendly_name || /** @type {any} */ (f).friendlyName || ''),
       status: String(f.status || ''),
       createdAt: f.created_at ? String(f.created_at) : undefined,
     }));

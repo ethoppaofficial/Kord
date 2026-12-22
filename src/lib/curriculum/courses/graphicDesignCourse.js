@@ -1,6 +1,16 @@
 import { COURSE_THUMBNAILS } from '../../courseThumbnails.js';
 
-/** @type {import('../../../types/kord.d.ts').CourseBuilderFn} */
+/**
+ * SEC-01: bundled knowledge-check answers are redacted (`correctIndex: null`);
+ * real answer keys live server-side only. Widen the lesson input accepted here
+ * so `LessonBlock.correctIndex` may be `null` without restoring any answers.
+ * @typedef {Omit<import('../../../types/kord.d.ts').LessonBlock, 'correctIndex'> & { correctIndex?: number | null }} RedactedLessonBlock
+ * @typedef {Omit<Partial<import('../../../types/kord.d.ts').Lesson>, 'blocks'> & { id: string; position: number; title: string; blocks?: RedactedLessonBlock[] }} RedactedLessonInput
+ * @typedef {Omit<import('../../../types/kord.d.ts').CourseBuilderHelpers, 'buildLesson'> & { buildLesson(lesson: RedactedLessonInput): import('../../../types/kord.d.ts').Lesson }} RedactedCourseBuilderHelpers
+ * @typedef {(helpers: RedactedCourseBuilderHelpers) => { course: import('../../../types/kord.d.ts').Course; challenge: import('../../../types/kord.d.ts').Challenge }} RedactedCourseBuilderFn
+ */
+
+/** @type {RedactedCourseBuilderFn} */
 export function buildGraphicDesignCourse({ buildLesson, buildActivity, addAssessment }) {
   const courseId = 'course-graphic-design-foundations';
   const skillId = 'skill-graphic-design';

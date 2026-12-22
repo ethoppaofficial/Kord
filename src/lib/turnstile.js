@@ -43,7 +43,9 @@ function loadTurnstileScript() {
     const existing = document.querySelector(
       'script[src^="https://challenges.cloudflare.com/turnstile/"]'
     );
-    const script = existing || document.createElement('script');
+    const script = /** @type {HTMLScriptElement} */ (
+      existing || document.createElement('script')
+    );
     const timer = setTimeout(() => {
       scriptPromise = null;
       reject(new Error('Turnstile script timed out.'));
@@ -108,8 +110,10 @@ export function renderTurnstileField({ id }) {
  * }}
  */
 export function mountTurnstile({ container, action, onStateChange, siteKey }) {
+  /** @type {string | null} */
   let token = null;
   let state = /** @type {'loading' | 'ready' | 'error'} */ ('loading');
+  /** @type {string | null} */
   let widgetId = null;
   let destroyed = false;
 
@@ -117,6 +121,10 @@ export function mountTurnstile({ container, action, onStateChange, siteKey }) {
     `#${container.id}-error`
   );
 
+  /**
+   * @param {'loading' | 'ready' | 'error'} next
+   * @param {string | null} [nextToken]
+   */
   function setState(next, nextToken = null) {
     state = next;
     token = nextToken;
@@ -125,6 +133,7 @@ export function mountTurnstile({ container, action, onStateChange, siteKey }) {
     }
   }
 
+  /** @param {string} message */
   function showError(message) {
     if (!errorEl) return;
     errorEl.innerHTML = '';

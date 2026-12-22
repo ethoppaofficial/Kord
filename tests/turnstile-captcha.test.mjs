@@ -46,13 +46,13 @@ test('CSP allows Turnstile script, frame and connect origins', () => {
     readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')
   );
   const csp = vercel.headers[0].headers.find(
-    (h) => h.key === 'Content-Security-Policy'
+    (/** @type {{ key: string; value: string }} */ h) => h.key === 'Content-Security-Policy'
   ).value;
   for (const directive of ['script-src', 'frame-src', 'connect-src']) {
     const segment = csp
       .split(';')
-      .map((part) => part.trim())
-      .find((part) => part.startsWith(directive));
+      .map((/** @type {string} */ part) => part.trim())
+      .find((/** @type {string} */ part) => part.startsWith(directive));
     assert.ok(
       segment?.includes('https://challenges.cloudflare.com'),
       `${directive} allows challenges.cloudflare.com`

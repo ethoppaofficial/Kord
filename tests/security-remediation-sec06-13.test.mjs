@@ -132,13 +132,13 @@ test('SEC-09 vercel.json security headers and CSP inline-script hash', () => {
     readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')
   );
   const headers = Object.fromEntries(
-    vercel.headers[0].headers.map((h) => [h.key, h.value])
+    vercel.headers[0].headers.map((/** @type {{ key: string; value: string }} */ h) => [h.key, h.value])
   );
   const csp = headers['Content-Security-Policy'];
   assert.match(csp, /default-src 'self'/);
   assert.match(csp, /frame-ancestors 'none'/);
   assert.match(csp, /frame-src https:\/\/www\.youtube-nocookie\.com/);
-  assert.match(csp, /connect-src 'self' https:\/\/\*\.supabase\.co wss:\/\/\*\.supabase\.co/);
+  assert.match(csp, /connect-src 'self' (?:https:\/\/challenges\.cloudflare\.com )?https:\/\/\*\.supabase\.co wss:\/\/\*\.supabase\.co/);
   assert.match(csp, /object-src 'none'/);
   assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/);
   assert.match(headers['Strict-Transport-Security'], /max-age=\d+/);
@@ -161,30 +161,31 @@ test('SEC-09 vercel.json security headers and CSP inline-script hash', () => {
 
 /** Minimal fake Supabase client recording auth calls. */
 function makeFakeClient() {
+  /** @type {any[]} */
   const calls = [];
   const client = {
     auth: {
       async getSession() {
         return { data: { session: null }, error: null };
       },
-      async signInWithPassword(creds) {
+      async signInWithPassword(/** @type {any} */ creds) {
         calls.push(['signInWithPassword', creds]);
         return { data: { user: null, session: null }, error: null };
       },
-      async signUp(creds) {
+      async signUp(/** @type {any} */ creds) {
         calls.push(['signUp', creds]);
         return { data: { user: null, session: null }, error: null };
       },
-      async resetPasswordForEmail(email, options) {
+      async resetPasswordForEmail(/** @type {any} */ email, /** @type {any} */ options) {
         calls.push(['resetPasswordForEmail', email, options]);
         return { data: {}, error: null };
       },
-      async updateUser(attrs) {
+      async updateUser(/** @type {any} */ attrs) {
         calls.push(['updateUser', attrs]);
         return { data: { user: null }, error: null };
       },
       mfa: {
-        async enroll(params) {
+        async enroll(/** @type {any} */ params) {
           calls.push(['mfa.enroll', params]);
           return {
             data: {
@@ -217,19 +218,19 @@ function makeFakeClient() {
             error: null,
           };
         },
-        async challenge(params) {
+        async challenge(/** @type {any} */ params) {
           calls.push(['mfa.challenge', params]);
           return { data: { id: 'challenge-1' }, error: null };
         },
-        async verify(params) {
+        async verify(/** @type {any} */ params) {
           calls.push(['mfa.verify', params]);
           return { data: {}, error: null };
         },
-        async challengeAndVerify(params) {
+        async challengeAndVerify(/** @type {any} */ params) {
           calls.push(['mfa.challengeAndVerify', params]);
           return { data: {}, error: null };
         },
-        async unenroll(params) {
+        async unenroll(/** @type {any} */ params) {
           calls.push(['mfa.unenroll', params]);
           return { data: { id: params.factorId }, error: null };
         },
@@ -256,9 +257,11 @@ function makeFakeClient() {
 // SEC-06: MFA repository methods delegate to supabase auth.mfa.
 test('SEC-06 MFA enrollment methods delegate to auth.mfa', async () => {
   const { client, calls } = makeFakeClient();
-  const auth = createAuthService({
-    supabaseClient: /** @type {never} */ (client),
-  });
+  const auth = /** @type {Required<import('../src/types/kord.d.ts').AuthService>} */ (
+    createAuthService({
+      supabaseClient: /** @type {never} */ (client),
+    })
+  );
 
   const enrollment = await auth.mfaEnrollTotp();
   assert.equal(enrollment.factorId, 'factor-1');

@@ -442,7 +442,9 @@ export async function getSkillBySlug(
 
   /** @type {Map<string, Record<string, any>>} */
   const mergedMap = new Map();
-  [...(directCourses || []), ...extraCourses].forEach((row) => mergedMap.set(row.id, row));
+  /** @type {Record<string, any>[]} */ ([...(directCourses || []), ...extraCourses]).forEach(
+    (row) => mergedMap.set(row.id, row)
+  );
 
   const courses = [...mergedMap.values()]
     .map((c) => mapFullCourse(c, { includeDrafts, includeArchived }))
