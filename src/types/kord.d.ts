@@ -1020,6 +1020,9 @@ export interface Organisation {
   memberCount?: number;
   createdAt?: string;
   updatedAt?: string;
+  ownerName?: string | null;
+  members?: Array<{ name?: string | null; memberRole?: string; membershipStatus?: string; joinedAt?: string }>;
+  listings?: Array<{ id: string; title: string; status?: string; createdAt?: string; publishedAt?: string | null }>;
 }
 
 export interface OrganisationMember {

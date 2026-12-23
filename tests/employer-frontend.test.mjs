@@ -140,3 +140,19 @@ test('status messages are honest and never expose private notes', () => {
   assert.match(listingStatusMessage(/** @type {never} */ ({ status: 'pending_review' })),
     /not visible to learners/);
 });
+
+test('admin can view full employer profile before verifying', async () => {
+  const fs = await import('node:fs');
+  const page = fs.readFileSync(new URL('../src/pages/admin/AdminOpportunitiesPage.js', import.meta.url), 'utf8');
+  assert.match(page, /View employer profile/);
+  assert.match(page, /orgProfileDetail\(org\)/);
+  for (const field of ['ownerName', 'logoUrl', 'createdAt', 'members', 'listings', 'verificationNotes']) {
+    assert.ok(page.includes(field), `profile detail shows ${field}`);
+  }
+  const migration = fs.readFileSync(
+    new URL('../supabase/migrations/20261223000020_admin_organisation_profile_detail.sql', import.meta.url), 'utf8');
+  assert.match(migration, /'ownerName'/);
+  assert.match(migration, /'members'/);
+  assert.match(migration, /'listings'/);
+  assert.match(migration, /is_admin\(\)/);
+});

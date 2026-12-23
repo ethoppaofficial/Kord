@@ -33,6 +33,34 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
   const pendingListings = opportunities.filter((o) => o.status === 'pending_review');
 
   /** @param {import('../../types/kord.d.ts').Organisation} org */
+  const orgProfileDetail = (org) => {
+    const logo = safeHref(org.logoUrl || '');
+    const members = Array.isArray(org.members) ? org.members : [];
+    const listings = Array.isArray(org.listings) ? org.listings : [];
+    return `<details class="org-profile-detail" style="margin-top:8px;">
+      <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--color-navy);">View employer profile</summary>
+      <div style="margin-top:8px;font-size:13px;display:flex;flex-direction:column;gap:6px;">
+        ${logo ? `<div><img src="${escapeHtml(logo)}" alt="${escapeHtml(org.name)} logo" style="max-height:56px;max-width:180px;object-fit:contain;" loading="lazy" referrerpolicy="no-referrer" /></div>` : ''}
+        <div><strong>Registered name:</strong> ${escapeHtml(org.name)} <span style="color:var(--color-text-muted);">(${escapeHtml(org.slug || '')})</span></div>
+        <div><strong>Owner:</strong> ${escapeHtml(org.ownerName || 'Not recorded')}</div>
+        <div><strong>Registered:</strong> ${org.createdAt ? escapeHtml(formatDate(org.createdAt)) : 'Unknown'}${org.updatedAt ? ` · <strong>Profile updated:</strong> ${escapeHtml(formatDate(org.updatedAt))}` : ''}</div>
+        <div><strong>Country:</strong> ${escapeHtml(org.country || 'Not given')} · <strong>Contact email:</strong> ${escapeHtml(org.contactEmail || 'Not given')}</div>
+        ${org.websiteUrl ? `<div><strong>Website:</strong> ${safeHref(org.websiteUrl) ? `<a href="${escapeHtml(safeHref(org.websiteUrl) || '')}" target="_blank" rel="noopener noreferrer">${escapeHtml(org.websiteUrl)}</a>` : escapeHtml(org.websiteUrl)}</div>` : '<div><strong>Website:</strong> Not given</div>'}
+        <div><strong>Description:</strong> ${escapeHtml(org.description || 'No description provided.')}</div>
+        <div><strong>Verification:</strong> ${escapeHtml(org.verificationStatus)}${org.verifiedAt ? ` since ${escapeHtml(formatDate(org.verifiedAt))}` : ''} · <strong>Direct publishing:</strong> ${org.directPublishingUnlocked ? 'unlocked' : 'locked'}${org.firstListingApprovedAt ? ` (first listing approved ${escapeHtml(formatDate(org.firstListingApprovedAt))})` : ''}</div>
+        ${org.verificationFeedback ? `<div><strong>Feedback shown to employer:</strong> ${escapeHtml(org.verificationFeedback)}</div>` : ''}
+        ${org.verificationNotes ? `<div style="color:var(--color-text-muted);"><strong>Private admin notes:</strong> ${escapeHtml(org.verificationNotes)}</div>` : ''}
+        <div><strong>Members (${members.length}):</strong>
+          ${members.length === 0 ? ' None recorded.' : `<ul style="margin:4px 0 0 18px;">${members.map((m) => `<li>${escapeHtml(m.name || 'Unnamed member')} — ${escapeHtml(m.memberRole || '')}, ${escapeHtml(m.membershipStatus || '')}${m.joinedAt ? `, joined ${escapeHtml(formatDate(m.joinedAt))}` : ''}</li>`).join('')}</ul>`}
+        </div>
+        <div><strong>Listings (${listings.length}):</strong>
+          ${listings.length === 0 ? ' None submitted yet.' : `<ul style="margin:4px 0 0 18px;">${listings.map((l) => `<li>${escapeHtml(l.title)} — ${escapeHtml(l.status || '')}${l.createdAt ? `, created ${escapeHtml(formatDate(l.createdAt))}` : ''}${l.publishedAt ? `, published ${escapeHtml(formatDate(l.publishedAt))}` : ''}</li>`).join('')}</ul>`}
+        </div>
+      </div>
+    </details>`;
+  };
+
+  /** @param {import('../../types/kord.d.ts').Organisation} org */
   const orgRow = (org) => {
     const website = safeHref(org.websiteUrl);
     return `<div class="divider-row" style="align-items:flex-start;"><div style="flex:1;">
@@ -49,6 +77,7 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
       ${org.description ? `<p style="font-size:13px;">${escapeHtml(org.description)}</p>` : ''}
       ${org.verificationNotes ? `<p style="font-size:12px;color:var(--color-text-muted);">Private notes: ${escapeHtml(org.verificationNotes)}</p>` : ''}
       ${org.verifiedAt ? `<p style="font-size:12px;">Verified ${escapeHtml(formatDate(org.verifiedAt))}${org.firstListingApprovedAt ? ` · First listing approved ${escapeHtml(formatDate(org.firstListingApprovedAt))}` : ''}</p>` : ''}
+      ${orgProfileDetail(org)}
       <div class="lab-grid-2" style="margin-top:8px;">
         <input class="input" data-org-notes="${escapeHtml(org.id)}" placeholder="Private admin notes" aria-label="Private notes" />
         <input class="input" data-org-feedback="${escapeHtml(org.id)}" placeholder="Feedback shown to employer" aria-label="Employer feedback" />
