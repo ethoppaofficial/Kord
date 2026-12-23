@@ -1,5 +1,5 @@
 import { matchRoute } from './router.js';
-import { supabaseConfigError } from '../lib/supabase.js';
+import { supabaseConfigError, getDetectedClockSkewSeconds } from '../lib/supabase.js';
 import * as defaultAuthRepository from '../lib/repositories/authRepository.js';
 import { runSessionCleanup } from '../lib/sessionLifecycle.js';
 import { renderAppLayout } from '../components/AppLayout.js';
@@ -130,6 +130,26 @@ export function mountApp(rootEl, options = {}) {
   /** @type {ReturnType<typeof setTimeout> | null} */
   let verifyDebounceTimer = null;
   let lastConnectionToastAt = 0;
+  let clockSkewToastShown = false;
+
+  // A device clock running ahead of the server made fresh sessions
+  // look expired and refresh-looped until sign-out (2026-12-23).
+  // Storage now corrects expiry locally; tell the user once so they
+  // can sync the device clock, which is the real fix.
+  function showClockSkewToastIfNeeded() {
+    if (clockSkewToastShown) return;
+    const skewSeconds =
+      typeof getDetectedClockSkewSeconds === 'function'
+        ? getDetectedClockSkewSeconds()
+        : 0;
+    if (!skewSeconds || skewSeconds <= 120) return;
+    clockSkewToastShown = true;
+    const minutes = Math.round(skewSeconds / 60);
+    showToast(
+      `Your device clock looks about ${minutes} minutes ahead of our server, which was ending your session. We have protected this sign-in — please sync your device time (Windows Settings → Time & language → Date & time → Sync now).`,
+      'info'
+    );
+  }
 
   initTheme();
 
@@ -338,6 +358,7 @@ export function mountApp(rootEl, options = {}) {
     if (!prevUserId && nextUserId) {
       lastKnownAuth = { initialized: true, userId: nextUserId, role: nextRole };
       lastKnownSession = incomingSession || null;
+      showClockSkewToastIfNeeded();
       closeModal();
       runSessionCleanup();
       const pathname = window.location.pathname || '/';
@@ -672,6 +693,7 @@ export function mountApp(rootEl, options = {}) {
     } else if (!lastKnownAuth.initialized) {
       lastKnownAuth = { initialized: true, userId: null, role: null };
     }
+    if (session) showClockSkewToastIfNeeded();
     currentUser = session?.user || null;
     const saveThemePref = typeof auth.saveThemePreference === 'function' ? auth.saveThemePreference : null;
     syncUserThemePreference(currentUser, {

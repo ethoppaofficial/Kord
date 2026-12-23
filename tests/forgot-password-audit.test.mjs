@@ -287,3 +287,89 @@ test('updatePassword revokes other sessions and maps errors', async () => {
     /different from your current one/
   );
 });
+
+test('auth storage: clock-skewed fresh session expiry is corrected, normal session untouched', async () => {
+  const { getDetectedClockSkewSeconds } = await import('../src/lib/supabase.js');
+  const persistentStore = memoryStore();
+  const legacyStore = memoryStore();
+  const storage = createAuthStorage({
+    persistentStore: /** @type {Storage} */ (/** @type {unknown} */ (persistentStore)),
+    legacyStore: /** @type {Storage} */ (/** @type {unknown} */ (legacyStore)),
+  });
+  assert.ok(storage);
+  const nowSeconds = Math.round(Date.now() / 1000);
+
+  // Device clock ~1h ahead: server expires_at (server now + 3600)
+  // is already in the device's past. Without correction auth-js
+  // refresh-loops until rate-limited, then removes the session —
+  // "Your session ended" right after sign-in, every time.
+  const skewed = JSON.stringify({
+    access_token: 'access',
+    refresh_token: 'refresh',
+    token_type: 'bearer',
+    expires_in: 3600,
+    expires_at: nowSeconds - 30,
+    user: { id: 'u1' },
+  });
+  storage.setItem('kord-auth-v2', skewed);
+  const stored = JSON.parse(/** @type {string} */ (persistentStore.map.get('kord-auth-v2')));
+  assert.ok(
+    stored.expires_at > nowSeconds + 3500,
+    'expiry rewritten to device now + expires_in'
+  );
+  assert.ok(getDetectedClockSkewSeconds() > 3500, 'skew recorded for the UI warning');
+  assert.equal(stored.access_token, 'access');
+  assert.equal(stored.refresh_token, 'refresh');
+
+  // Normal session: byte-identical, no rewrite.
+  const normal = JSON.stringify({
+    access_token: 'access2',
+    refresh_token: 'refresh2',
+    expires_in: 3600,
+    expires_at: nowSeconds + 3590,
+    user: { id: 'u1' },
+  });
+  storage.setItem('kord-auth-v2', normal);
+  assert.equal(persistentStore.map.get('kord-auth-v2'), normal);
+
+  // Non-session values (PKCE verifier etc.) pass through untouched.
+  storage.setItem('kord-auth-v2-code-verifier', 'verifier-xyz');
+  assert.equal(persistentStore.map.get('kord-auth-v2-code-verifier'), 'verifier-xyz');
+});
+
+test('subscribeAuthChanges: TOKEN_REFRESHED and stale INITIAL_SESSION never notify (no refresh loop, no false sign-out)', async () => {
+  /** @type {((event: string, session: unknown) => void) | null} */
+  let emit = null;
+  let profileFetches = 0;
+  const fakeClient = {
+    auth: {
+      onAuthStateChange(/** @type {(event: string, session: unknown) => void} */ cb) {
+        emit = cb;
+        return { data: { subscription: { unsubscribe() {} } } };
+      },
+    },
+    from() {
+      profileFetches += 1;
+      throw new Error('profile fetch must not run for TOKEN_REFRESHED/INITIAL_SESSION');
+    },
+  };
+  const auth = createAuthService({
+    supabaseClient: /** @type {AppSupabaseClient} */ (/** @type {unknown} */ (fakeClient)),
+  });
+  /** @type {unknown[]} */
+  const seen = [];
+  const unsubscribe = auth.subscribeAuthChanges((payload) => seen.push(payload));
+  assert.ok(emit);
+  const fire = /** @type {(event: string, session: unknown) => void} */ (emit);
+  fire('TOKEN_REFRESHED', { user: { id: 'u1' } });
+  fire('INITIAL_SESSION', null);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(seen, []);
+  assert.equal(profileFetches, 0);
+  // Genuine sign-out still notifies.
+  fire('SIGNED_OUT', null);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(seen.length, 1);
+  assert.equal(/** @type {{event: string}} */ (seen[0]).event, 'SIGNED_OUT');
+  unsubscribe();
+});

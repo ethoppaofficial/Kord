@@ -930,6 +930,16 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
 
     const { data } = supabaseClient.auth.onAuthStateChange((event, rawSession) => {
       if (!active) return;
+      // TOKEN_REFRESHED: same user, same role — nothing for the UI
+      // to resync. Hydrating the profile here ran a REST query whose
+      // getSession() could itself trigger the next refresh, making
+      // refresh self-sustaining on a clock-skewed device (the
+      // 2026-12-23 refresh storm). INITIAL_SESSION: the app's first
+      // route render resolves the session itself; a stale null
+      // INITIAL_SESSION landing after SIGNED_IN must never read as
+      // a sign-out. Focus re-verification still catches real
+      // cross-tab changes.
+      if (event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') return;
       const seq = ++eventSeq;
       const initiatedLocally = localAuthPendingCount > 0;
 

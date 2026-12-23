@@ -161,7 +161,77 @@ export function resolveAuthRedirectUrl(
  * - Private mode: if localStorage throws, fall back to
  *   sessionStorage so same-tab flows still work (session then ends
  *   with the tab, as browsers intend for private windows).
+ */
+let detectedClockSkewSeconds = 0;
+
+/**
+ * Seconds the device clock appeared to be ahead of the auth server
+ * when the last session was saved (0 = no skew detected). The app
+ * surfaces this once so the user can sync their device clock.
+ * @returns {number}
+ */
+export function getDetectedClockSkewSeconds() {
+  return detectedClockSkewSeconds;
+}
+
+/**
+ * Clock-skew guard (2026-12-23, the real "session ended" cause):
+ * GoTrue returns a server-clock `expires_at`. On a device whose
+ * clock runs ~1h ahead, a brand-new 1h token already looks expired
+ * to auth-js (90s expiry margin), so EVERY getSession() — including
+ * the one behind every REST query and the profile fetch on
+ * TOKEN_REFRESHED — fires a refresh. Each refresh succeeds and
+ * returns another already-"expired" token: a self-sustaining storm
+ * (~4 refreshes/sec, 30-45 per sign-in in auth.refresh_tokens,
+ * Windows Chrome+Firefox only; other devices 1-2) until the token
+ * endpoint rate-limits, the refresh fails, auth-js removes the
+ * session and the app toasts "Your session ended" right after a
+ * successful sign-in, deterministically, in every browser on that
+ * device. Sessions survived server-side throughout.
  *
+ * _saveSession only runs with a freshly issued token, so when the
+ * stored expiry is implausibly soon relative to `expires_in`, the
+ * device clock — not the token — is wrong. Rewrite `expires_at`
+ * from the device clock + `expires_in` (what auth-js itself does
+ * when the server omits `expires_at`). The JWT's server-side `exp`
+ * is untouched; PostgREST still validates against server time, and
+ * the next refresh still happens a margin before true expiry.
+ * @param {string} value
+ * @returns {string}
+ */
+function correctSessionClockSkew(value) {
+  try {
+    const parsed = JSON.parse(value);
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.access_token !== 'string' ||
+      typeof parsed.refresh_token !== 'string' ||
+      typeof parsed.expires_in !== 'number' ||
+      typeof parsed.expires_at !== 'number' ||
+      parsed.expires_in < 300
+    ) {
+      return value;
+    }
+    const nowSeconds = Math.round(Date.now() / 1000);
+    const remaining = parsed.expires_at - nowSeconds;
+    const skew = parsed.expires_in - remaining;
+    if (remaining >= parsed.expires_in / 2 || skew <= 120) {
+      return value;
+    }
+    detectedClockSkewSeconds = skew;
+    console.warn(
+      `Kord: device clock appears ~${Math.round(skew / 60)} minutes ahead of the server; ` +
+        'session expiry corrected locally. Please sync your device time.'
+    );
+    parsed.expires_at = nowSeconds + parsed.expires_in;
+    return JSON.stringify(parsed);
+  } catch {
+    return value;
+  }
+}
+
+/**
  * @param {{ persistentStore?: Storage | null; legacyStore?: Storage | null }} [opts]
  * @returns {Storage | undefined}
  */
@@ -261,6 +331,7 @@ export function createAuthStorage({ persistentStore, legacyStore } = {}) {
      * @param {string} value
      */
     setItem(key, value) {
+      value = correctSessionClockSkew(value);
       try {
         persistent.setItem(key, value);
         // No stale legacy copy may outlive a newer value.
