@@ -1,4 +1,4 @@
--- 04_storage.sql (Synchronized with migrations 000007 and 20261122000010)
+-- 04_storage.sql (Synchronized with migrations 000007, 20261122000010 and 20261223000021)
 
 -- 20261121000007_storage_policies.sql
 -- Hardened private evidence storage bucket, path validation, and immutable submitted evidence protection.
@@ -39,7 +39,7 @@ create policy "evidence_upload_own_folder"
 on storage.objects for insert to authenticated
 with check (
   bucket_id = 'evidence'
-  and not public.is_admin()
+  and public.is_active_learner()
   and position('..' in name) = 0
   and left(name, 1) <> '/'
   and coalesce(array_length(string_to_array(name, '/'), 1), 0) >= 2
@@ -82,9 +82,7 @@ using (
       and not exists (
         select 1
         from public.lesson_assignment_submission_files f
-        join public.lesson_assignment_submissions s on s.id = f.submission_id
         where f.storage_path = storage.objects.name
-          and s.status <> 'draft'
       )
     )
   )

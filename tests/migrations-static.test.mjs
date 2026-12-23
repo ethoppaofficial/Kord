@@ -23,7 +23,7 @@ function collectFiles(dir, extFilter) {
   return out;
 }
 
-test('Ordered Supabase migrations 000001-000020 exist and stay non-destructive', () => {
+test('Ordered Supabase migrations 000001-000022 exist and stay non-destructive', () => {
   const files = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
   assert.deepEqual(files, [
     '20261121000001_extensions_and_schema.sql',
@@ -46,6 +46,8 @@ test('Ordered Supabase migrations 000001-000020 exist and stay non-destructive',
     '20261222000018_resubmission_turnaround_policy.sql',
     '20261223000019_employer_opportunity_publishing.sql',
     '20261223000020_admin_organisation_profile_detail.sql',
+    '20261223000021_storage_hardening.sql',
+    '20261223000022_backup_schema_rls.sql',
   ]);
 
   for (const file of files) {
@@ -256,4 +258,25 @@ test('Frontend codebase contains zero service_role keys, unparenthesized CASE-in
       `${file} must not call internal recompute_user_skill_level directly`
     );
   }
+});
+
+test('Storage hardening (000021): draft-referenced delete protection and MIME pairing triggers', () => {
+  const m21 = fs.readFileSync(
+    path.join(MIGRATIONS_DIR, '20261223000021_storage_hardening.sql'),
+    'utf8'
+  );
+  // Delete policy no longer exempts draft-referenced objects
+  assert.match(m21, /evidence_delete_own_or_admin/);
+  assert.doesNotMatch(m21, /status\s*<>\s*'draft'/);
+  // Extension/MIME pairing enforced in DB, not only frontend
+  assert.match(m21, /evidence_mime_matches_extension/);
+  assert.match(m21, /trg_validate_lesson_assignment_file_mime/);
+  assert.match(m21, /trg_validate_challenge_submission_file/);
+  assert.match(m21, /cannot be reused across submissions/);
+  assert.match(m21, /not owned by the submitting learner/);
+  // Standalone SQL stays synchronized
+  const s3 = fs.readFileSync(path.join(SUPABASE_DIR, '03_functions.sql'), 'utf8');
+  const s4 = fs.readFileSync(path.join(SUPABASE_DIR, '04_storage.sql'), 'utf8');
+  assert.match(s3, /trg_validate_challenge_submission_file/);
+  assert.doesNotMatch(s4, /status\s*<>\s*'draft'/);
 });
