@@ -132,72 +132,104 @@ export function resolveAuthRedirectUrl(
 }
 
 /**
- * Auth storage split (forgot-password audit, 2026-12-23):
- * - Session tokens stay in sessionStorage (per-tab, as before).
- * - PKCE code-verifier entries go to localStorage. With the default
- *   email template the recovery link returns ?code=... and exchanging
- *   it needs the verifier created when the reset was requested. Email
- *   links almost always open in a NEW tab (or mail-app browser), where
- *   sessionStorage is empty, so a per-tab verifier made the default
- *   reset link fail for most real users. A verifier alone is useless
- *   without the single-use code from the email, and supabase-js
- *   deletes it on exchange/sign-out, so persisting only verifier keys
- *   across tabs of the same browser is a safe trade. It still cannot
- *   help a different browser/device — that needs the token_hash email
- *   template (dashboard), which /reset-password already supports.
+ * Auth storage (session-persistence fix, 2026-12-23):
+ * - Session tokens AND PKCE code-verifier entries live in
+ *   localStorage, so sign-in survives closing the tab or the whole
+ *   browser and is shared across tabs of the same browser. This is
+ *   the supabase-js default and the behaviour users expect.
+ *   Previously tokens lived in per-tab sessionStorage: every new
+ *   tab and every browser restart silently signed the user out,
+ *   in every browser, by design. Auth logs confirmed the symptom
+ *   (repeated logins, healthy token refresh) rather than a refresh
+ *   or revocation failure.
+ * - One-time migration: a session written by the old build into
+ *   sessionStorage is copied to localStorage on first read and the
+ *   per-tab copy removed, so deploying this does not sign anyone
+ *   out. Sign-out removes keys from both stores so a stale legacy
+ *   copy can never resurrect a session.
+ * - Trade-off, accepted: a persisted refresh token is readable by
+ *   any script running on the origin, so XSS would have a longer
+ *   window than with per-tab storage. Mitigations already live:
+ *   strict CSP, safeHref allowlist, sandboxed video iframes, admin
+ *   MFA/AAL2. Explicit sign-out still revokes locally at once.
+ * - Private mode: if localStorage throws, fall back to
+ *   sessionStorage so same-tab flows still work (session then ends
+ *   with the tab, as browsers intend for private windows).
  *
- * @param {{ sessionStore?: Storage | null; verifierStore?: Storage | null }} [opts]
+ * @param {{ persistentStore?: Storage | null; legacyStore?: Storage | null }} [opts]
  * @returns {Storage | undefined}
  */
-export function createAuthStorage({ sessionStore, verifierStore } = {}) {
-  const session =
-    sessionStore !== undefined
-      ? sessionStore
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null;
-  const verifier =
-    verifierStore !== undefined
-      ? verifierStore
+export function createAuthStorage({ persistentStore, legacyStore } = {}) {
+  const persistent =
+    persistentStore !== undefined
+      ? persistentStore
       : typeof window !== 'undefined'
         ? window.localStorage
         : null;
-  if (!session && !verifier) return undefined;
-  if (!session || !verifier || session === verifier) {
-    return /** @type {Storage} */ (session || verifier);
+  const legacy =
+    legacyStore !== undefined
+      ? legacyStore
+      : typeof window !== 'undefined'
+        ? window.sessionStorage
+        : null;
+  if (!persistent && !legacy) return undefined;
+  if (!persistent || !legacy || persistent === legacy) {
+    return /** @type {Storage} */ (persistent || legacy);
   }
-  /** @param {string} key */
-  const storeFor = (key) =>
-    String(key).endsWith('-code-verifier') ? verifier : session;
   return /** @type {Storage} */ ({
     get length() {
-      return session.length;
+      return persistent.length;
     },
     clear() {
-      session.clear();
+      for (const store of [persistent, legacy]) {
+        try {
+          const keys = [];
+          for (let i = 0; i < store.length; i += 1) {
+            const key = store.key(i);
+            if (key && key.startsWith('kord-auth')) keys.push(key);
+          }
+          keys.forEach((key) => store.removeItem(key));
+        } catch {
+          // Storage unavailable (private mode); nothing to clear.
+        }
+      }
     },
     /** @param {string} key */
     getItem(key) {
       try {
-        const value = storeFor(key).getItem(key);
+        const value = persistent.getItem(key);
         if (value !== null) return value;
-        // A verifier write may have fallen back to sessionStorage
-        // (private mode); check there before giving up.
-        return storeFor(key) !== session ? session.getItem(key) : null;
+      } catch {
+        // Fall through to the legacy store below.
+      }
+      try {
+        const legacyValue = legacy.getItem(key);
+        if (legacyValue === null) return null;
+        // Migrate old per-tab session/verifier so the deploy does
+        // not sign anyone out; drop the legacy copy once moved.
+        try {
+          persistent.setItem(key, legacyValue);
+          legacy.removeItem(key);
+        } catch {
+          // Private mode: keep serving from the legacy store.
+        }
+        return legacyValue;
       } catch {
         return null;
       }
     },
     /** @param {number} index */
     key(index) {
-      return session.key(index);
+      return persistent.key(index);
     },
     /** @param {string} key */
     removeItem(key) {
-      try {
-        storeFor(key).removeItem(key);
-      } catch {
-        // Storage unavailable (private mode); nothing to remove.
+      for (const store of [persistent, legacy]) {
+        try {
+          store.removeItem(key);
+        } catch {
+          // Storage unavailable (private mode); nothing to remove.
+        }
       }
     },
     /**
@@ -206,16 +238,20 @@ export function createAuthStorage({ sessionStore, verifierStore } = {}) {
      */
     setItem(key, value) {
       try {
-        storeFor(key).setItem(key, value);
+        persistent.setItem(key, value);
+        // No stale legacy copy may outlive a newer value.
+        try {
+          legacy.removeItem(key);
+        } catch {
+          // Ignore: getItem prefers the persistent value anyway.
+        }
       } catch {
         // localStorage may throw in private mode; fall back to the
         // per-tab store so same-tab flows still work.
-        if (storeFor(key) !== session) {
-          try {
-            session.setItem(key, value);
-          } catch {
-            // Both stores unavailable; auth proceeds in-memory.
-          }
+        try {
+          legacy.setItem(key, value);
+        } catch {
+          // Both stores unavailable; auth proceeds in-memory.
         }
       }
     },

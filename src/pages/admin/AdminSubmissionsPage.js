@@ -93,26 +93,42 @@ const FEEDBACK_SNIPPETS = [
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
 export async function renderAdminSubmissionsPage({ currentPath, session, rerender, supabaseClient }) {
+  /** @type {string[]} */
+  const queueLoadErrors = [];
+  /**
+   * Record a queue failure for the banner instead of silently showing
+   * an empty queue (which reads as "all clear").
+   * @template T
+   * @param {string} label @param {Promise<T>} promise @param {T} fallback
+   * @returns {Promise<T>}
+   */
+  const loadQueue = (label, promise, fallback) => promise.catch((err) => {
+    queueLoadErrors.push(`${label}: ${err instanceof Error ? err.message : 'failed to load'}`);
+    return fallback;
+  });
   const [submissions, writtenAttempts, assignmentQueue, pendingAssignmentCountRes, courses, unlockRequests] = await Promise.all([
     adminListSubmissions(supabaseClient),
     adminListPendingAssessmentAttempts(supabaseClient),
-    adminListLessonAssignmentSubmissions(laFilters, supabaseClient).catch(() => ({
+    loadQueue('Lesson assignment queue', adminListLessonAssignmentSubmissions(laFilters, supabaseClient), {
       items: [],
       totalCount: 0,
       page: 1,
       pageSize: 20,
-    })),
-    adminListLessonAssignmentSubmissions({ status: 'submitted', page: 1, pageSize: 1 }, supabaseClient).catch(() => ({
+    }),
+    loadQueue('Lesson assignment count', adminListLessonAssignmentSubmissions({ status: 'submitted', page: 1, pageSize: 1 }, supabaseClient), {
       items: [],
       totalCount: 0,
       page: 1,
       pageSize: 1,
-    })),
-    listAllCourses({ includeDrafts: true, client: supabaseClient }).catch(() => []),
-    adminListAttemptUnlocks(supabaseClient).catch(() => []),
+    }),
+    loadQueue('Course filters', listAllCourses({ includeDrafts: true, client: supabaseClient }), []),
+    loadQueue('Unlock requests', adminListAttemptUnlocks(supabaseClient), []),
   ]);
 
   const pendingWrittenCount = writtenAttempts.filter((a) => a.reviewStatus === 'pending_review').length;
+  const writtenQueue = writtenAttempts
+    .slice()
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   const pendingAssignmentsCount = Number(pendingAssignmentCountRes?.totalCount ?? 0);
   const filtered = submissions
     .filter((s) => (subFilter === 'all' ? true : s.status === subFilter))
@@ -130,11 +146,11 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
   ];
   const rubricMax = rubric.reduce((sum, r) => sum + Number(r.maxPoints || 5), 0);
 
-  if (!selectedAttemptId || !writtenAttempts.some((a) => a.id === selectedAttemptId)) {
+  if (!selectedAttemptId || !writtenQueue.some((a) => a.id === selectedAttemptId)) {
     selectedAttemptId =
-      writtenAttempts.find((a) => a.reviewStatus === 'pending_review')?.id || writtenAttempts[0]?.id || null;
+      writtenQueue.find((a) => a.reviewStatus === 'pending_review')?.id || writtenQueue[0]?.id || null;
   }
-  const activeAttempt = writtenAttempts.find((a) => a.id === selectedAttemptId) || null;
+  const activeAttempt = writtenQueue.find((a) => a.id === selectedAttemptId) || null;
 
   const laItems = assignmentQueue.items || [];
   if (!selectedAssignmentSubId || !laItems.some((item) => item.id === selectedAssignmentSubId)) {
@@ -148,7 +164,10 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
         selectedAssignmentSubId,
         supabaseClient
       );
-    } catch {
+    } catch (err) {
+      queueLoadErrors.push(
+        `Assignment detail: ${err instanceof Error ? err.message : 'failed to load'}`
+      );
       activeAssignmentDetail = null;
     }
   }
@@ -187,6 +206,12 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
         </button>
       </div>
     </div>
+
+    ${queueLoadErrors.length > 0 ? `<div class="card" role="alert" style="margin-bottom:16px;">
+        <p style="margin:0 0 8px;font-size:14px;color:var(--color-red);">Some review queues could not be loaded, so empty queues below may not mean all clear:</p>
+        <ul style="margin:0 0 10px 18px;font-size:13px;">${queueLoadErrors.map((e) => `<li>${escapeHtml(e)}</li>`).join('')}</ul>
+        <button type="button" class="btn btn-secondary btn-sm" data-retry-queues>Try again</button>
+      </div>` : ''}
 
     ${
       unlockRequests.filter((u) => u.status === 'requested').length > 0
@@ -650,7 +675,7 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
                         })()
                   }
                   <div class="rubric-footer">
-                    <span>Total score</span>
+                    <span>Total score (pass mark ${Math.ceil(activeLaMaxScore * 0.7)}/${activeLaMaxScore} — approval below the pass mark is blocked)</span>
                     <span class="mono-num" id="la-rubric-total-display">0/${activeLaMaxScore}</span>
                   </div>
                 </div>
@@ -678,7 +703,7 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
       `
       }
     `
-          : writtenAttempts.length === 0
+          : writtenQueue.length === 0
             ? renderEmptyState({
                 title: 'No written assessment attempts waiting',
                 message: 'Short-answer, long-form, and practical assessment questions appear here once learners submit them.',
@@ -686,15 +711,16 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
             : `
         <div class="lab-split">
           <div class="card">
-            <h2 style="font-size:1.05rem; margin-bottom:12px;">Written Exam Attempts (${writtenAttempts.length})</h2>
+            <h2 style="font-size:1.05rem; margin-bottom:12px;">Written Exam Attempts (${writtenQueue.length})</h2>
             <div class="divider-list">
-              ${writtenAttempts
+              ${writtenQueue
                 .map(
                   (a) => `
                 <div class="divider-row activity-row-item ${a.id === activeAttempt?.id ? 'is-selected' : ''}" data-select-attempt="${escapeHtml(a.id)}">
                   <div>
                     <div style="font-weight:600; color:var(--color-navy);">${escapeHtml(a.learnerName)} — ${escapeHtml(a.quizTitle)}</div>
                     <div style="font-size:12px; color:var(--color-text-muted);">${escapeHtml(a.learnerEmail)} · ${formatDateTime(a.createdAt)}</div>
+                    ${ageBadge(a.createdAt, a.reviewStatus === 'pending_review')}
                   </div>
                   ${renderStatusBadge(a.reviewStatus)}
                 </div>
@@ -752,6 +778,7 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
     html: renderAdminLayout({ currentPath, innerHtml }),
     /** @param {HTMLElement} root */
     bind(root) {
+      root.querySelector('[data-retry-queues]')?.addEventListener('click', () => rerender());
       root.querySelectorAll('[data-unlock-grant], [data-unlock-deny]').forEach((node) => {
         const btn = /** @type {HTMLButtonElement} */ (node);
         btn.addEventListener('click', async () => {
@@ -1089,8 +1116,16 @@ export async function renderAdminSubmissionsPage({ currentPath, session, rerende
       root.querySelector('#la-review-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         if (!activeLaSub || !session?.user) return;
-        const { scores } = computeLaTotal();
+        const { sum, scores } = computeLaTotal();
         const feedback = laFeedbackEl?.value.trim() || '';
+        const passMark = Math.ceil(activeLaMaxScore * 0.7);
+        if (pendingLaDecision === 'approved' && sum < passMark) {
+          showToast(
+            `Cannot approve at ${sum}/${activeLaMaxScore}: the pass mark is ${passMark}/${activeLaMaxScore}. Request revision instead, or raise the rubric scores if the work meets the standard.`,
+            'error'
+          );
+          return;
+        }
         if (pendingLaDecision === 'needs_revision' && feedback.length < 10) {
           showToast('Revision requests require at least 10 characters of feedback.', 'error');
           return;

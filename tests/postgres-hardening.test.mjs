@@ -18,6 +18,29 @@ const SEEDED_FRONTEND_COURSE_SLUG = 'frontend-development-foundations';
 const FIXTURE_FRONTEND_COURSE_SLUG = 'post-reset-frontend-foundations';
 const FIXTURE_GRAPHICS_COURSE_SLUG = 'post-reset-graphics-foundations';
 
+/**
+ * Published quizzes shuffle options per session (000024), so answers
+ * built from canonical answer keys must be expressed as display
+ * indices for the session that will grade them.
+ * @param {{ optionOrders?: Record<string, number[]> }} session
+ * @param {Record<string, unknown>} canonicalAnswers
+ * @returns {Record<string, unknown>}
+ */
+function toDisplayAnswers(session, canonicalAnswers) {
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const [qid, answer] of Object.entries(canonicalAnswers)) {
+    const order = session?.optionOrders?.[qid];
+    if (!Array.isArray(order)) { out[qid] = answer; continue; }
+    out[qid] = Array.isArray(answer)
+      ? answer.map((idx) => order.indexOf(Number(idx)))
+      : typeof answer === 'number'
+        ? order.indexOf(answer)
+        : answer;
+  }
+  return out;
+}
+
 async function setupMigratedDb() {
   const db = await createSupabasePglite();
   await applyAllMigrations(db);
@@ -102,7 +125,7 @@ async function seedPublishedCatalogForTests(db) {
   const quiz1 = (
     await db.query(
       `insert into public.quizzes (course_id, phase_id, skill_id, quiz_type, title, description, publication_status, pass_percent, max_attempts)
-       values ($1::uuid, $2::uuid, $3::uuid, 'phase', 'Phase 1 Check', 'Core markup quiz', 'published', 60, 5)
+       values ($1::uuid, $2::uuid, $3::uuid, 'phase', 'Phase 1 Check', 'Core markup quiz', 'published', 60, 3)
        returning id`,
       [course1.id, phase1.id, skill1.id]
     )
@@ -361,15 +384,27 @@ test('PostgreSQL RLS & Grants: strict anon blocks, column locks on questions, cr
     await tx.query(`select public.set_lesson_completion($1::uuid, true)`, [lessonRow.id]);
   });
 
-  // Anon can read published catalog tables without invoking is_admin(), but is denied private tables and all mutations
+  // Anon can read catalogue metadata, but SEC-03 gated content tables
+  // (lessons, resources, activities, quizzes, challenges, questions,
+  // assignments) are authenticated + enrollment/progression gated.
   await asActor(db, { role: 'anon' }, async (tx) => {
-    for (const pubTable of ['categories', 'skills', 'courses', 'course_skills', 'phases', 'lessons', 'lesson_resources', 'activities', 'opportunities']) {
+    for (const pubTable of ['categories', 'skills', 'courses', 'course_skills', 'phases', 'opportunities']) {
       const res = await tx.query(`select count(*)::int as n from public.${pubTable}`);
       assert.ok(res.rows[0].n >= 0, `anon should read ${pubTable}`);
     }
     const pubCourses = await tx.query(`select count(*)::int as n from public.courses`);
     assert.equal(pubCourses.rows[0].n, 2);
   });
+  for (const gatedTable of ['lessons', 'lesson_resources', 'activities', 'lesson_assignments']) {
+    await assert.rejects(
+      () =>
+        asActor(db, { role: 'anon' }, async (tx) => {
+          await tx.query(`select * from public.${gatedTable} limit 1`);
+        }),
+      /permission denied/i,
+      `anon must not select gated ${gatedTable}`
+    );
+  }
 
   // Learner cannot mutate catalog tables (blocked by catalog_admin_* RLS)
   await assert.rejects(
@@ -535,10 +570,12 @@ test('PostgreSQL Progression: quizzes never grant demonstrated, 0-challenge cour
       else answers[q.id] = q.correct_index;
     }
     await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
-      await tx.query(`select public.start_quiz_session($1::uuid)`, [qz.id]);
+      const session = (await tx.query(
+        `select public.start_quiz_session($1::uuid) as s`, [qz.id]
+      )).rows[0].s;
       const res = await tx.query(
-        `select public.submit_quiz($1::uuid, $2::jsonb, $3) as payload`,
-        [qz.id, JSON.stringify(answers), `pass-${qz.id}`]
+        `select public.submit_quiz($1::uuid, $2::jsonb, $3, $4::uuid) as payload`,
+        [qz.id, JSON.stringify(toDisplayAnswers(session, answers)), `pass-${qz.id}`, session.sessionId]
       );
       assert.equal(res.rows[0].payload.passed, true);
     });
@@ -1241,10 +1278,20 @@ test('PostgreSQL get_dashboard() SQL Contract: all 7 test cases + cross-user & a
   }
 
   await asActor(db, { role: 'authenticated', userId: learnerA.id }, async (tx) => {
-    await tx.query(`select public.start_quiz_session($1::uuid)`, [q1.id]);
-    await tx.query(`select public.submit_quiz($1::uuid, $2::jsonb, 'dash-fail')`, [q1.id, JSON.stringify(wrongAns)]);
-    await tx.query(`select public.start_quiz_session($1::uuid)`, [q1.id]);
-    await tx.query(`select public.submit_quiz($1::uuid, $2::jsonb, 'dash-pass')`, [q1.id, JSON.stringify(rightAns)]);
+    const failSession = (await tx.query(
+      `select public.start_quiz_session($1::uuid) as s`, [q1.id]
+    )).rows[0].s;
+    await tx.query(
+      `select public.submit_quiz($1::uuid, $2::jsonb, 'dash-fail', $3::uuid)`,
+      [q1.id, JSON.stringify(toDisplayAnswers(failSession, wrongAns)), failSession.sessionId]
+    );
+    const passSession = (await tx.query(
+      `select public.start_quiz_session($1::uuid) as s`, [q1.id]
+    )).rows[0].s;
+    await tx.query(
+      `select public.submit_quiz($1::uuid, $2::jsonb, 'dash-pass', $3::uuid)`,
+      [q1.id, JSON.stringify(toDisplayAnswers(passSession, rightAns)), passSession.sessionId]
+    );
 
     const d = (await tx.query(`select public.get_dashboard() as d`)).rows[0].d;
     assert.equal(d.learning.activeCourses, 1);

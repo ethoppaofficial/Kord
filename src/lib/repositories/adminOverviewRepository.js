@@ -53,6 +53,26 @@ export async function getAdminOverviewStats(clientOverride) {
         .from('quiz_attempts')
         .select('id', { count: 'exact', head: true })
         .eq('review_status', 'pending_review'),
+    pendingLessonAssignments: () =>
+      client
+        .from('lesson_assignment_submissions')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'submitted'),
+    pendingUnlockRequests: () =>
+      client
+        .from('submission_attempt_unlocks')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'requested'),
+    pendingOrganisationVerifications: () =>
+      client
+        .from('organisations')
+        .select('id', { count: 'exact', head: true })
+        .eq('verification_status', 'pending'),
+    pendingListingReviews: () =>
+      client
+        .from('opportunities')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pending_review'),
   };
 
   const entries = Object.entries(queries);

@@ -7,6 +7,10 @@ import { renderErrorState, renderLoadingState } from '../components/Common.js';
 import { showToast } from '../components/Toast.js';
 import { closeModal } from '../components/Modal.js';
 import {
+  renderAdminMfaSettingsHtml,
+  bindAdminMfaSettings,
+} from '../components/AdminMfaSettings.js';
+import {
   applyThemeToDocument,
   getTheme,
   initTheme,
@@ -259,9 +263,9 @@ export function mountApp(rootEl, options = {}) {
       closeModal();
       runSessionCleanup();
       rootEl.innerHTML = '';
-      // Honest wording: with per-tab sessionStorage we cannot prove
-      // another tab ended this session (it may have been revoked
-      // server-side or expired), so do not claim that.
+      // Honest wording: we cannot prove another tab ended this
+      // session (it may have been revoked server-side or expired),
+      // so do not claim that.
       showToast('Your session ended. Please sign in again.', 'info');
       if (window.location.pathname !== '/login') {
         window.history.replaceState({}, '', '/login');
@@ -395,11 +399,44 @@ export function mountApp(rootEl, options = {}) {
       if (/unavailable/i.test(message)) return false;
       assurance = { currentLevel: 'aal1', nextLevel: 'aal2' };
     }
-    if (
-      assurance?.currentLevel === 'aal2' ||
-      assurance?.nextLevel !== 'aal2'
-    ) {
+    if (assurance?.currentLevel === 'aal2') {
       return false;
+    }
+    if (assurance?.nextLevel !== 'aal2') {
+      // No verified factor: DB is_admin() denies all admin data at aal1,
+      // so admitting the admin would render a broken shell. Send them to
+      // enrol-first instead. Only when the assurance levels are explicit
+      // (aal1/aal1) — mock/unavailable environments report nulls and keep
+      // the previous pass-through behaviour.
+      if (
+        assurance?.currentLevel !== 'aal1' ||
+        assurance?.nextLevel !== 'aal1'
+      ) {
+        return false;
+      }
+      rootEl.innerHTML = renderAppLayout({
+        session,
+        currentPath: pathname,
+        contentHtml: `
+          <section class="card" aria-label="Administrator multi-factor enrollment required" style="max-width:640px;margin:40px auto;">
+            <h1 style="margin-top:0;">Set up a second factor</h1>
+            <p>Administrator access requires a verified authenticator factor (AAL2), and this account does not have one yet. Enrol and verify a factor below, then continue to the admin console.</p>
+            ${renderAdminMfaSettingsHtml()}
+            <div style="display:flex;gap:8px;margin-top:16px;">
+              <button type="button" class="btn btn-primary" id="admin-mfa-enroll-continue">Continue to admin console</button>
+              <button type="button" class="btn btn-ghost" id="admin-mfa-enroll-signout">Sign out</button>
+            </div>
+          </section>`,
+      });
+      bindShellEvents();
+      bindAdminMfaSettings(rootEl, { auth });
+      rootEl
+        .querySelector('#admin-mfa-enroll-continue')
+        ?.addEventListener('click', () => renderCurrentRoute({ animateRoute: true }));
+      rootEl
+        .querySelector('#admin-mfa-enroll-signout')
+        ?.addEventListener('click', () => performSignOut());
+      return true;
     }
 
     rootEl.innerHTML = renderAppLayout({

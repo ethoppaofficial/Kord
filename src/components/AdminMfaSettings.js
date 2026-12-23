@@ -10,10 +10,14 @@ import { showToast } from './Toast.js';
 /**
  * SEC-06: admin TOTP MFA enrollment section.
  *
- * Enrollment capability only. Nothing in Kord enforces AAL2, so
- * enrolling, failing to verify, or unenrolling can never lock the
- * admin out of sign-in. Enforcement is a separate follow-up decision
- * (see docs/admin-mfa-enrollment.md).
+ * AAL2 IS enforced for administrators: the UI challenges an admin at
+ * aal1 before any admin page renders, and the database is_admin()
+ * requires an aal2 JWT, so admin data/RPCs are unavailable until a
+ * verified factor is used. An admin with no verified factor is sent
+ * to an enrol-first screen. Removing the only verified factor means
+ * the next sign-in cannot reach the admin console until a new factor
+ * is enrolled and verified; losing the authenticator while a factor
+ * is enrolled needs break-glass recovery outside Kord.
  *
  * The QR code returned by Supabase is rendered as an <img> with a
  * data: URI, never injected as raw SVG markup into the DOM.
@@ -25,8 +29,9 @@ export function renderAdminMfaSettingsHtml() {
       <h2 style="font-size:1.05rem; margin-bottom:6px;">Multi-factor authentication (authenticator app)</h2>
       <p style="font-size:13.5px; color:var(--color-text-secondary); margin-bottom:12px;">
         Enrol a time-based one-time password (TOTP) factor for this administrator
-        account. Enrollment alone does not change sign-in: Kord does not yet
-        require a second factor, so this cannot lock you out.
+        account. Administrator access requires a second factor (AAL2): after
+        password sign-in you must enter an authenticator code before the admin
+        console or any admin data is available.
       </p>
       <div id="admin-mfa-body" style="font-size:13.5px; color:var(--color-text-secondary);">
         Loading MFA factors…
@@ -105,7 +110,7 @@ export function bindAdminMfaSettings(root, { auth = null } = {}) {
       }
       ${
         verified.length > 0
-          ? '<p style="margin-bottom:12px;">A verified factor is enrolled. Keep the authenticator entry safe; sign-in does not require it yet.</p>'
+          ? '<p style="margin-bottom:12px;">A verified factor is enrolled and required at admin sign-in. Keep the authenticator entry safe: without it you cannot complete the second-factor challenge.</p>'
           : ''
       }
       ${
@@ -147,10 +152,16 @@ export function bindAdminMfaSettings(root, { auth = null } = {}) {
         if (busy) return;
         const factorId = btn.dataset.adminMfaUnenroll || '';
         if (!factorId) return;
+        const isOnlyVerified =
+          verified.length === 1 && verified[0].id === factorId;
         if (
           typeof window !== 'undefined' &&
           typeof window.confirm === 'function' &&
-          !window.confirm('Remove this MFA factor from your administrator account?')
+          !window.confirm(
+            isOnlyVerified
+              ? 'This is your only verified factor. Removing it means admin access will be blocked at your next sign-in until you enrol and verify a new factor. Remove it?'
+              : 'Remove this MFA factor from your administrator account?'
+          )
         ) {
           return;
         }

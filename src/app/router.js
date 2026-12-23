@@ -1,4 +1,20 @@
 /**
+ * Decode a path segment without throwing on malformed percent-encoding
+ * (e.g. /skills/%E0%A4%A). Returns null so the route simply does not
+ * match and the caller renders its not-found state instead of a blank
+ * page from an unhandled URIError.
+ * @param {string} segment
+ * @returns {string | null}
+ */
+function safeDecodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * @param {import('../types/kord.d.ts').RouteDefinition[]} routes
  * @param {string} pathname
  */
@@ -15,7 +31,12 @@ export function matchRoute(routes, pathname) {
     let matched = true;
     for (let i = 0; i < routeParts.length; i++) {
       if (routeParts[i].startsWith(':')) {
-        params[routeParts[i].slice(1)] = decodeURIComponent(pathParts[i]);
+        const decoded = safeDecodeSegment(pathParts[i]);
+        if (decoded === null) {
+          matched = false;
+          break;
+        }
+        params[routeParts[i].slice(1)] = decoded;
       } else if (routeParts[i] !== pathParts[i]) {
         matched = false;
         break;

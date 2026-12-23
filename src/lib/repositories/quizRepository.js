@@ -433,7 +433,8 @@ export async function adminUpsertAssessment(payload, clientOverride = supabase) 
         question_count: resolvedQuestionCount,
         seconds_per_question: Number(payload.secondsPerQuestion || 20),
         publication_status: resolvedStatus,
-        max_attempts: payload.maxAttempts ? Number(payload.maxAttempts) : null,
+        // Policy cap is 3 attempts; blank means 3, never unlimited.
+        max_attempts: Math.min(3, Math.max(1, Math.round(Number(payload.maxAttempts)) || 3)),
         shuffle_questions: payload.shuffleQuestions !== false,
         requires_manual_review: Boolean(payload.requiresManualReview),
       })
@@ -559,7 +560,8 @@ export async function adminListPendingAssessmentAttempts(clientOverride = supaba
     .select(
       '*, profiles!quiz_attempts_user_id_fkey(full_name, email), quizzes!quiz_attempts_quiz_id_fkey(title, pass_percent, course_id, skill_id)'
     )
-    .order('created_at', { ascending: false });
+    // Oldest-first: this is a turnaround-bound review queue.
+    .order('created_at', { ascending: true });
   if (error) throw error;
   const filtered = (data || []).filter(
     (a) => a.review_status === 'pending_review' || a.review_status === 'reviewed'

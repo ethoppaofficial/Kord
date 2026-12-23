@@ -39,12 +39,12 @@ function memoryStore() {
   };
 }
 
-test('auth storage: session per-tab, PKCE verifier cross-tab', () => {
-  const sessionStore = memoryStore();
-  const verifierStore = memoryStore();
+test('auth storage: session persists in localStorage across tabs/restarts', () => {
+  const persistentStore = memoryStore();
+  const legacyStore = memoryStore();
   const storage = createAuthStorage({
-    sessionStore: /** @type {Storage} */ (/** @type {unknown} */ (sessionStore)),
-    verifierStore: /** @type {Storage} */ (/** @type {unknown} */ (verifierStore)),
+    persistentStore: /** @type {Storage} */ (/** @type {unknown} */ (persistentStore)),
+    legacyStore: /** @type {Storage} */ (/** @type {unknown} */ (legacyStore)),
   });
   assert.ok(storage);
 
@@ -52,31 +52,46 @@ test('auth storage: session per-tab, PKCE verifier cross-tab', () => {
   storage.setItem('kord-auth-user', 'user-json');
   storage.setItem('kord-auth-code-verifier', 'legacy-verifier');
   storage.setItem('kord-auth-flow-abc123-code-verifier', 'slot-verifier');
-  storage.setItem('kord-auth-flows-code-verifier', '["abc123"]');
 
-  // Tokens never leave the tab store.
-  assert.equal(sessionStore.map.get('kord-auth'), 'session-json');
-  assert.equal(verifierStore.map.has('kord-auth'), false);
-  assert.equal(verifierStore.map.has('kord-auth-user'), false);
-  // Every verifier-shaped key is cross-tab so an email link opened in
-  // a new tab of the same browser can complete the PKCE exchange.
-  assert.equal(verifierStore.map.get('kord-auth-code-verifier'), 'legacy-verifier');
+  // Tokens and verifiers alike live in the persistent store, so a
+  // new tab or a browser restart keeps the user signed in and an
+  // email link opened in a new tab can complete the PKCE exchange.
+  assert.equal(persistentStore.map.get('kord-auth'), 'session-json');
+  assert.equal(persistentStore.map.get('kord-auth-user'), 'user-json');
+  assert.equal(persistentStore.map.get('kord-auth-code-verifier'), 'legacy-verifier');
   assert.equal(
-    verifierStore.map.get('kord-auth-flow-abc123-code-verifier'),
+    persistentStore.map.get('kord-auth-flow-abc123-code-verifier'),
     'slot-verifier'
   );
-  assert.equal(verifierStore.map.get('kord-auth-flows-code-verifier'), '["abc123"]');
-  assert.equal(sessionStore.map.has('kord-auth-code-verifier'), false);
+  assert.equal(legacyStore.map.size, 0);
 
   assert.equal(storage.getItem('kord-auth'), 'session-json');
-  assert.equal(storage.getItem('kord-auth-code-verifier'), 'legacy-verifier');
 
-  storage.removeItem('kord-auth-code-verifier');
-  assert.equal(verifierStore.map.has('kord-auth-code-verifier'), false);
+  // Sign-out removes from both stores: no resurrection.
+  legacyStore.map.set('kord-auth', 'stale-session');
+  storage.removeItem('kord-auth');
+  assert.equal(persistentStore.map.has('kord-auth'), false);
+  assert.equal(legacyStore.map.has('kord-auth'), false);
+  assert.equal(storage.getItem('kord-auth'), null);
 });
 
-test('auth storage: verifier write falls back when localStorage throws', () => {
-  const sessionStore = memoryStore();
+test('auth storage: legacy per-tab session migrates on first read', () => {
+  const persistentStore = memoryStore();
+  const legacyStore = memoryStore();
+  legacyStore.map.set('kord-auth', 'old-tab-session');
+  const storage = createAuthStorage({
+    persistentStore: /** @type {Storage} */ (/** @type {unknown} */ (persistentStore)),
+    legacyStore: /** @type {Storage} */ (/** @type {unknown} */ (legacyStore)),
+  });
+  assert.ok(storage);
+  // Deploying persistent storage must not sign anyone out.
+  assert.equal(storage.getItem('kord-auth'), 'old-tab-session');
+  assert.equal(persistentStore.map.get('kord-auth'), 'old-tab-session');
+  assert.equal(legacyStore.map.has('kord-auth'), false);
+});
+
+test('auth storage: write falls back to per-tab store when localStorage throws', () => {
+  const legacyStore = memoryStore();
   const throwingStore = {
     ...memoryStore(),
     setItem() {
@@ -87,13 +102,13 @@ test('auth storage: verifier write falls back when localStorage throws', () => {
     },
   };
   const storage = createAuthStorage({
-    sessionStore: /** @type {Storage} */ (/** @type {unknown} */ (sessionStore)),
-    verifierStore: /** @type {Storage} */ (/** @type {unknown} */ (throwingStore)),
+    persistentStore: /** @type {Storage} */ (/** @type {unknown} */ (throwingStore)),
+    legacyStore: /** @type {Storage} */ (/** @type {unknown} */ (legacyStore)),
   });
   assert.ok(storage);
-  storage.setItem('kord-auth-code-verifier', 'v1');
-  assert.equal(sessionStore.map.get('kord-auth-code-verifier'), 'v1');
-  assert.equal(storage.getItem('kord-auth-code-verifier'), 'v1');
+  storage.setItem('kord-auth', 'session-json');
+  assert.equal(legacyStore.map.get('kord-auth'), 'session-json');
+  assert.equal(storage.getItem('kord-auth'), 'session-json');
 });
 
 /**

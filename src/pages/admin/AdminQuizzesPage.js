@@ -439,8 +439,8 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
                       <input class="input" id="eq-qcount" name="questionCount" type="number" min="1" max="100" value="${Number(activeQuiz.questionCount || readiness.configuredCount || 20)}" />
                     </div>
                     <div class="field">
-                      <label class="field-label" for="eq-attempts">Max Attempts (blank = unlimited)</label>
-                      <input class="input" id="eq-attempts" name="maxAttempts" type="number" min="1" max="50" value="${activeQuiz.maxAttempts ?? ''}" placeholder="Unlimited" />
+                      <label class="field-label" for="eq-attempts">Max Attempts (policy maximum 3)</label>
+                      <input class="input" id="eq-attempts" name="maxAttempts" type="number" min="1" max="3" value="${activeQuiz.maxAttempts ?? 3}" />
                     </div>
                   </div>
                   <div class="field">
@@ -544,8 +544,8 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
                 <input class="input" id="nq-pass" name="passPercent" type="number" min="1" max="100" value="70" />
               </div>
               <div class="field">
-                <label class="field-label" for="nq-attempts">Max attempts (optional)</label>
-                <input class="input" id="nq-attempts" name="maxAttempts" type="number" min="1" max="50" placeholder="Unlimited" />
+                <label class="field-label" for="nq-attempts">Max attempts (policy maximum 3)</label>
+                <input class="input" id="nq-attempts" name="maxAttempts" type="number" min="1" max="3" value="3" />
               </div>
             </div>
             <button type="submit" class="btn btn-secondary btn-sm" ${skills.length === 0 ? 'disabled' : ''}>Create Draft Assessment</button>
@@ -803,7 +803,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
               questionCount: fd.get('questionCount') ? Number(fd.get('questionCount')) : null,
               secondsPerQuestion: activeQuiz.secondsPerQuestion || 20,
               passPercent: hasPass ? Number(fd.get('passPercent') || 70) : null,
-              maxAttempts: fd.get('maxAttempts') ? Number(fd.get('maxAttempts')) : null,
+              maxAttempts: fd.get('maxAttempts') ? Number(fd.get('maxAttempts')) : 3,
               publicationStatus: String(fd.get('publicationStatus') || 'published'),
               shuffleQuestions: true,
             },
@@ -851,7 +851,7 @@ export async function renderAdminQuizzesPage({ currentPath, rerender, supabaseCl
             questionCount: fd.get('questionCount') ? Number(fd.get('questionCount')) : 20,
             secondsPerQuestion: 20,
             publicationStatus: 'draft',
-            maxAttempts: fd.get('maxAttempts') ? Number(fd.get('maxAttempts')) : null,
+            maxAttempts: fd.get('maxAttempts') ? Number(fd.get('maxAttempts')) : 3,
             shuffleQuestions: true,
           },
           supabaseClient

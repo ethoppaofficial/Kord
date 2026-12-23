@@ -21,6 +21,28 @@ const TYPES = OPPORTUNITY_TYPES.filter((t) => t !== 'All');
 const MODES = WORK_MODES.filter((m) => m !== 'All');
 const LEVELS = ['declared', 'practising', 'demonstrated', 'verified'];
 
+/**
+ * Organisation states where the database guard rejects creating or
+ * editing listings (only draft->draft edits and closing survive).
+ * @param {import('../../types/kord.d.ts').Organisation} org
+ */
+function orgBlocksListingWrites(org) {
+  return ['suspended', 'rejected'].includes(org.verificationStatus);
+}
+
+/**
+ * Whether the employer may open the editor for this listing at all:
+ * suspended listings are admin-only, and a suspended/rejected
+ * organisation may only keep editing existing drafts.
+ * @param {import('../../types/kord.d.ts').Organisation} org
+ * @param {import('../../types/kord.d.ts').Opportunity} listing
+ */
+function canEditListing(org, listing) {
+  if (listing.status === 'suspended') return false;
+  if (orgBlocksListingWrites(org) && listing.status !== 'draft') return false;
+  return true;
+}
+
 /** @param {import('../../types/kord.d.ts').Organisation[]} orgs */
 function pickOrganisation(orgs) {
   let saved = null;
@@ -121,7 +143,17 @@ export async function renderEmployerDashboardPage({ rerender }) {
     };
   }
   const org = pickOrganisation(orgs);
-  const listings = org ? await listMyOpportunities(org.id).catch(() => []) : [];
+  /** @type {import('../../types/kord.d.ts').Opportunity[]} */
+  let listings = [];
+  /** @type {string | null} */
+  let listingsError = null;
+  if (org) {
+    try {
+      listings = await listMyOpportunities(org.id);
+    } catch (err) {
+      listingsError = err instanceof Error ? err.message : 'Unable to load your listings.';
+    }
+  }
   /** @type {Record<string, number>} */
   const counts = {};
   for (const l of listings) { const k = l.status || 'draft'; counts[k] = (counts[k] || 0) + 1; }
@@ -138,7 +170,7 @@ export async function renderEmployerDashboardPage({ rerender }) {
         <h1 class="page-title">Employer dashboard</h1>
         <p class="page-subtitle">${escapeHtml(org?.name || '')} · ${escapeHtml(org?.memberRole || '')}</p>
       </div>
-      <a href="/employer/opportunities/new" data-link class="btn btn-primary btn-sm">New opportunity</a></div>
+      ${org && !orgBlocksListingWrites(org) ? '<a href="/employer/opportunities/new" data-link class="btn btn-primary btn-sm">New opportunity</a>' : ''}</div>
       ${orgSwitcher(org, orgs)}
       <section class="card" style="margin:16px 0;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -161,18 +193,26 @@ export async function renderEmployerDashboardPage({ rerender }) {
           ${['draft', 'pending_review', 'published', 'rejected', 'closed', 'suspended']
             .map((s) => `<span>${renderStatusBadge(s)} <strong class="mono-num">${counts[s] || 0}</strong></span>`).join('')}
         </div>
-        ${listings.length === 0
+        ${listingsError
+          ? `<div role="alert" style="margin-top:12px;">
+              <p style="color:var(--color-red);">Your listings could not be loaded: ${escapeHtml(listingsError)}</p>
+              <button type="button" class="btn btn-secondary btn-sm" data-retry-listings>Try again</button>
+            </div>`
+          : listings.length === 0
           ? '<p style="margin-top:12px;">No listings yet.</p>'
           : `<div class="divider-list" style="margin-top:12px;">${listings.slice(0, 5).map((l) => `
               <div class="divider-row"><div>
                 <strong>${escapeHtml(l.title)}</strong> ${renderStatusBadge(l.status || 'draft')}
                 <div style="font-size:13px;color:var(--color-text-muted);">${escapeHtml(listingStatusMessage(l))}</div>
               </div>
-              <a href="/employer/opportunities/${escapeHtml(l.id)}/edit" data-link class="btn btn-secondary btn-sm">Edit</a></div>`).join('')}
+              ${org && canEditListing(org, l) ? `<a href="/employer/opportunities/${escapeHtml(l.id)}/edit" data-link class="btn btn-secondary btn-sm">Edit</a>` : ''}</div>`).join('')}
             </div>`}
       </section>`,
     /** @param {HTMLElement} root */
-    bind(root) { bindOrgSwitcher(root, rerender); },
+    bind(root) {
+      bindOrgSwitcher(root, rerender);
+      root.querySelector('[data-retry-listings]')?.addEventListener('click', () => rerender());
+    },
   };
 }
 
@@ -341,7 +381,7 @@ export async function renderEmployerOpportunitiesPage({ rerender }) {
         <h1 class="page-title">Your opportunities</h1>
         <p class="page-subtitle">${escapeHtml(org.name)} · ${escapeHtml(organisationStatusMessage(org))}</p>
       </div>
-      <a href="/employer/opportunities/new" data-link class="btn btn-primary btn-sm">New opportunity</a></div>
+      ${orgBlocksListingWrites(org) ? '' : '<a href="/employer/opportunities/new" data-link class="btn btn-primary btn-sm">New opportunity</a>'}</div>
       ${orgSwitcher(org, orgs)}
       <section class="card" style="margin-top:16px;">
       ${listings.length === 0
@@ -355,10 +395,10 @@ export async function renderEmployerOpportunitiesPage({ rerender }) {
               ${l.status === 'published' ? `<a href="/opportunities/${escapeHtml(l.id)}" data-link>View public listing</a>` : ''}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <a href="/employer/opportunities/${escapeHtml(l.id)}/edit" data-link class="btn btn-secondary btn-sm">Edit</a>
-              ${canPublish && ['draft', 'rejected'].includes(l.status || '')
+              ${canEditListing(org, l) ? `<a href="/employer/opportunities/${escapeHtml(l.id)}/edit" data-link class="btn btn-secondary btn-sm">Edit</a>` : ''}
+              ${canPublish && org.verificationStatus === 'verified' && ['draft', 'rejected'].includes(l.status || '')
                 ? `<button type="button" class="btn btn-primary btn-sm" data-submit-opp="${escapeHtml(l.id)}">Submit for review</button>` : ''}
-              ${canPublish && org.directPublishingUnlocked && ['draft', 'rejected'].includes(l.status || '')
+              ${canPublish && org.directPublishingUnlocked && l.status === 'draft'
                 ? `<button type="button" class="btn btn-primary btn-sm" data-publish-opp="${escapeHtml(l.id)}">Publish</button>` : ''}
               ${canPublish && l.status !== 'closed' && l.status !== 'suspended'
                 ? `<button type="button" class="btn btn-ghost btn-sm" data-close-opp="${escapeHtml(l.id)}">Close</button>` : ''}
@@ -423,6 +463,29 @@ async function renderOpportunityFormPage({ navigate, rerender }, editingId) {
       bind() {},
     };
   }
+  const blockedForm = (/** @type {string} */ title, /** @type {string} */ message) => ({
+    html: renderErrorState({ title, message })
+      + '<div style="text-align:center;margin-top:16px;"><a href="/employer/opportunities" data-link class="btn btn-primary btn-sm">Back to your listings</a></div>',
+    bind() {},
+  });
+  if (!editingId && orgBlocksListingWrites(org)) {
+    return blockedForm(
+      'Listings are blocked for this organisation',
+      `${organisationStatusMessage(org)} New listings cannot be created until Kord resolves this.`
+    );
+  }
+  if (existing && existing.status === 'suspended') {
+    return blockedForm(
+      'Listing suspended by Kord',
+      'Suspended listings can only be changed by a Kord administrator. Contact Kord about this listing.'
+    );
+  }
+  if (existing && !canEditListing(org, existing)) {
+    return blockedForm(
+      'Listing cannot be edited right now',
+      `${organisationStatusMessage(org)} Only existing drafts can be edited, and listings can be closed from your listings page.`
+    );
+  }
   /** @type {Partial<import('../../types/kord.d.ts').Opportunity>} */
   const opp = existing || {};
   const selected = new Map((opp.requiredSkills || []).map((s) => [s.slug, s.neededLevel || 'practising']));
@@ -433,6 +496,28 @@ async function renderOpportunityFormPage({ navigate, rerender }, editingId) {
     ? String(opp.applicationDeadline).slice(0, 10) : '';
   const canPublish = org.memberRole === 'owner' || org.memberRole === 'recruiter';
   const firstListingFlow = org.verificationStatus === 'verified' && !org.directPublishingUnlocked;
+  const existingStatus = existing?.status || null;
+  // Saving a published listing keeps it published (published -> draft is
+  // not an employer transition), so the button/toast must say so.
+  const saveDraftLabel = existingStatus === 'published'
+    ? 'Save changes (stays published)'
+    : existingStatus === 'pending_review'
+      ? 'Save as draft (withdraw from review)'
+      : existingStatus === 'rejected' || existingStatus === 'closed'
+        ? 'Save as draft'
+        : 'Save draft';
+  const canSubmitForReview = canPublish
+    && org.verificationStatus === 'verified'
+    && !org.directPublishingUnlocked
+    && (!existingStatus || ['draft', 'rejected', 'pending_review'].includes(existingStatus));
+  const submitLabel = existingStatus === 'pending_review'
+    ? 'Save changes (stays in review)'
+    : 'Submit for review';
+  // rejected/pending/closed -> published is not a legal employer
+  // transition; those must go back to draft first.
+  const canPublishDirectly = canPublish
+    && org.directPublishingUnlocked
+    && (!existingStatus || existingStatus === 'draft');
 
   return {
     html: `
@@ -497,14 +582,15 @@ async function renderOpportunityFormPage({ navigate, rerender }, editingId) {
             <p style="font-size:12px;color:var(--color-text-muted);">Learners apply on your site. Kord does not collect applications.</p></div>
           <div class="field-error" id="employer-opp-error" role="alert"></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="submit" class="btn btn-secondary" data-save-status="draft">Save draft</button>
-            ${canPublish && org.verificationStatus === 'verified' && !org.directPublishingUnlocked
-              ? '<button type="submit" class="btn btn-primary" data-save-status="pending_review">Submit for review</button>' : ''}
-            ${canPublish && org.directPublishingUnlocked
+            <button type="submit" class="btn btn-secondary" data-save-status="draft">${saveDraftLabel}</button>
+            ${canSubmitForReview
+              ? `<button type="submit" class="btn btn-primary" data-save-status="pending_review">${submitLabel}</button>` : ''}
+            ${canPublishDirectly
               ? '<button type="submit" class="btn btn-primary" data-save-status="published">Publish directly</button>' : ''}
           </div>
           ${firstListingFlow ? '<p>First listing: it will not appear publicly until a Kord administrator approves it. Approval also unlocks direct publishing for later listings.</p>' : ''}
-          ${org.verificationStatus !== 'verified' ? '<p>You can save drafts now. Submitting opens after Kord verifies your organisation.</p>' : ''}
+          ${org.verificationStatus === 'pending' ? '<p>You can save drafts now. Submitting opens after Kord verifies your organisation.</p>' : ''}
+          ${existingStatus === 'rejected' && org.directPublishingUnlocked ? '<p>This listing was not approved. Save it as a draft first, then publish it from your listings.</p>' : ''}
         </form>
       </section>`,
     /** @param {HTMLElement} root */
@@ -562,8 +648,12 @@ async function renderOpportunityFormPage({ navigate, rerender }, editingId) {
             },
           });
           showToast(
-            saveStatus === 'pending_review' ? 'Submitted for Kord review. It is not public yet.'
+            saveStatus === 'pending_review'
+              ? (existingStatus === 'pending_review'
+                ? 'Changes saved. Listing stays in Kord review and is not public yet.'
+                : 'Submitted for Kord review. It is not public yet.')
               : saveStatus === 'published' ? 'Listing published.'
+              : existingStatus === 'published' ? 'Changes saved. Listing stays published.'
               : 'Draft saved.',
             'success'
           );

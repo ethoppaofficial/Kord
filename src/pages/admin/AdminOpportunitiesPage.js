@@ -83,7 +83,7 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
         <input class="input" data-org-feedback="${escapeHtml(org.id)}" placeholder="Feedback shown to employer" aria-label="Employer feedback" />
       </div></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
-      ${org.verificationStatus !== 'verified' ? `<button type="button" class="btn btn-primary btn-sm" data-org-action="verify" data-org-id="${escapeHtml(org.id)}">Verify</button>` : ''}
+      ${['pending', 'rejected'].includes(org.verificationStatus) ? `<button type="button" class="btn btn-primary btn-sm" data-org-action="verify" data-org-id="${escapeHtml(org.id)}">Verify</button>` : ''}
       ${['pending', 'verified'].includes(org.verificationStatus) ? `<button type="button" class="btn btn-danger btn-sm" data-org-action="reject" data-org-id="${escapeHtml(org.id)}">Reject</button>` : ''}
       ${org.verificationStatus === 'verified' ? `<button type="button" class="btn btn-danger btn-sm" data-org-action="suspend" data-org-id="${escapeHtml(org.id)}">Suspend</button>` : ''}
       ${['suspended', 'rejected'].includes(org.verificationStatus) ? `<button type="button" class="btn btn-secondary btn-sm" data-org-action="restore" data-org-id="${escapeHtml(org.id)}">Restore</button>` : ''}
@@ -202,10 +202,17 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
     html: renderAdminLayout({ currentPath, innerHtml }),
     /** @param {HTMLElement} root */
     bind(root) {
-      /** @param {string} attr @param {string} id */
-      const inputValue = (attr, id) => {
+      /**
+       * Read an input from the same row as the clicked button. Pending
+       * organisations/listings render in both the pending section and the
+       * "all" section, so a root-wide lookup would read the first copy
+       * and silently drop feedback typed into the second.
+       * @param {HTMLElement} btn @param {string} attr @param {string} id
+       */
+      const inputValue = (btn, attr, id) => {
+        const scope = btn.closest('.divider-row') || root;
         const el = /** @type {HTMLInputElement | null} */ (
-          root.querySelector(`[${attr}="${CSS.escape(id)}"]`)
+          scope.querySelector(`[${attr}="${CSS.escape(id)}"]`)
         );
         return el?.value.trim() || null;
       };
@@ -234,8 +241,8 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
           if (['reject', 'suspend'].includes(action)
               && !window.confirm(`${action === 'reject' ? 'Reject' : 'Suspend'} this organisation?`)) return;
           run(btn, () => adminSetOrganisationVerification(id, action, {
-            notes: inputValue('data-org-notes', id),
-            feedback: inputValue('data-org-feedback', id),
+            notes: inputValue(btn, 'data-org-notes', id),
+            feedback: inputValue(btn, 'data-org-feedback', id),
           }), `Organisation ${action} complete.`);
         });
       });
@@ -243,7 +250,7 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
         const btn = /** @type {HTMLButtonElement} */ (node);
         btn.addEventListener('click', () => {
           const id = btn.dataset.approveListing || '';
-          run(btn, () => adminApproveFirstListing(id, inputValue('data-listing-feedback', id)),
+          run(btn, () => adminApproveFirstListing(id, inputValue(btn, 'data-listing-feedback', id)),
             'Listing approved and published; direct publishing unlocked.');
         });
       });
@@ -251,9 +258,9 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
         const btn = /** @type {HTMLButtonElement} */ (node);
         btn.addEventListener('click', () => {
           const id = btn.dataset.rejectListing || '';
-          const feedback = inputValue('data-listing-feedback', id);
+          const feedback = inputValue(btn, 'data-listing-feedback', id);
           if (!feedback) { showToast('Enter employer feedback before rejecting.', 'error'); return; }
-          run(btn, () => adminRejectListing(id, feedback, inputValue('data-listing-internal', id)),
+          run(btn, () => adminRejectListing(id, feedback, inputValue(btn, 'data-listing-internal', id)),
             'Listing rejected. Direct publishing remains locked.');
         });
       });
@@ -262,8 +269,8 @@ export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
         btn.addEventListener('click', () => {
           const id = btn.dataset.listingId || '';
           run(btn, () => adminModerateListing(id, btn.dataset.moderate || '', {
-            feedback: inputValue('data-listing-feedback', id) || undefined,
-            internalNotes: inputValue('data-listing-internal', id) || undefined,
+            feedback: inputValue(btn, 'data-listing-feedback', id) || undefined,
+            internalNotes: inputValue(btn, 'data-listing-internal', id) || undefined,
           }), 'Listing updated.');
         });
       });
