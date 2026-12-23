@@ -1,6 +1,6 @@
 import { getAdminOverviewStats } from '../../lib/repositories/adminOverviewRepository.js';
 import { escapeHtml } from '../../lib/formatters.js';
-import { buildUserGreeting } from '../../lib/greeting.js';
+import { bindLiveGreeting, buildUserGreeting } from '../../lib/greeting.js';
 import { renderAdminLayout } from '../../components/AdminLayout.js';
 
 /** @param {number | null | undefined} value */
@@ -13,13 +13,12 @@ function kpi(value) {
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
 export async function renderAdminOverviewPage({ session, currentPath, supabaseClient }) {
-  const [statsResult, greetingInfo] = await Promise.all([
-    getAdminOverviewStats(supabaseClient).catch(() => ({
-      stats: /** @type {Record<string, number | null>} */ ({}),
-      failures: ['all'],
-    })),
-    buildUserGreeting(session?.user).catch(() => ({ text: 'Admin overview' })),
-  ]);
+  // Greeting is synchronous from the admin's own timezone/clock.
+  const greetingInfo = buildUserGreeting(session?.user);
+  const statsResult = await getAdminOverviewStats(supabaseClient).catch(() => ({
+    stats: /** @type {Record<string, number | null>} */ ({}),
+    failures: ['all'],
+  }));
   const { stats, failures } = statsResult;
 
   const pendingChallenges = stats.pendingChallenges ?? null;
@@ -53,7 +52,7 @@ export async function renderAdminOverviewPage({ session, currentPath, supabaseCl
   const innerHtml = `
     <div class="page-header">
       <div>
-        <h1 class="page-title">${escapeHtml(greetingInfo.text)}</h1>
+        <h1 class="page-title" data-user-greeting>${escapeHtml(greetingInfo.text)}</h1>
         <p class="page-subtitle">Manage categories, multi-course pathways, visual JSON lesson blocks, 10-format assessments, and learner reviews.</p>
       </div>
       <a href="/admin/submissions" data-link class="btn btn-primary btn-sm">Review pending queue (${kpi(totalPending)})</a>
@@ -110,6 +109,8 @@ export async function renderAdminOverviewPage({ session, currentPath, supabaseCl
 
   return {
     html: renderAdminLayout({ currentPath, innerHtml }),
-    bind() {},
+    bind(root) {
+      bindLiveGreeting(root, session?.user);
+    },
   };
 }

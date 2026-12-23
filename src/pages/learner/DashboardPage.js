@@ -1,6 +1,6 @@
 import { getDashboardData } from '../../dashboard/dashboardData.js';
 import { escapeHtml, formatMinutes, formatDate } from '../../lib/formatters.js';
-import { buildUserGreeting } from '../../lib/greeting.js';
+import { bindLiveGreeting, buildUserGreeting } from '../../lib/greeting.js';
 import { renderOpportunityCard, renderStatusBadge, renderEmptyState, renderProgressRail } from '../../components/Common.js';
 import { getSavedOpportunityIds, toggleSavedOpportunity } from './OpportunitiesPage.js';
 import { showToast } from '../../components/Toast.js';
@@ -14,10 +14,10 @@ export async function renderDashboardPage({ session, supabaseClient }) {
     return { html: '', bind() {} };
   }
   const user = session.user;
-  const [data, greetingInfo] = await Promise.all([
-    getDashboardData(user.id, { supabaseClient }),
-    buildUserGreeting(user),
-  ]);
+  // Greeting is synchronous from the user's own timezone/clock — it
+  // must never block the dashboard on a network lookup.
+  const greetingInfo = buildUserGreeting(user);
+  const data = await getDashboardData(user.id, { supabaseClient });
   const savedIds = getSavedOpportunityIds(user.id);
 
   const maxWeekly = Math.max(30, ...data.weeklyMinutes.map((w) => w.minutes));
@@ -33,7 +33,7 @@ export async function renderDashboardPage({ session, supabaseClient }) {
     html: `
       <div class="page-header">
         <div>
-          <h1 class="page-title">${escapeHtml(greetingInfo.text)}</h1>
+          <h1 class="page-title" data-user-greeting>${escapeHtml(greetingInfo.text)}</h1>
           <p class="page-subtitle">Track active courses, completed lessons, assessment mastery, and verified skills.</p>
         </div>
         <a href="/explore" data-link class="btn btn-primary btn-sm">Explore skills</a>
@@ -333,6 +333,7 @@ export async function renderDashboardPage({ session, supabaseClient }) {
     `,
     /** @param {HTMLElement} root */
     bind(root) {
+      bindLiveGreeting(root, user);
       const weeklyCallout = root.querySelector('#weekly-chart-callout');
       root.querySelectorAll('[data-week-idx]').forEach((node) => {
         const col = /** @type {HTMLElement} */ (node);

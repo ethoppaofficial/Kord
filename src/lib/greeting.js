@@ -1,12 +1,16 @@
-const TZ_CACHE_KEY = 'kord_ip_tz_v1';
-const TZ_CACHE_TTL_MS = 30 * 60 * 1000;
+/**
+ * Dashboard greeting, based on the user's own device timezone and clock.
+ *
+ * The greeting deliberately follows the browser's local time
+ * (`Intl.DateTimeFormat().resolvedOptions().timeZone` + local `Date`),
+ * not IP geolocation: an IP lookup reflects the ISP/VPN exit point,
+ * which can be hours away from where the user actually is, and it made
+ * the greeting wrong (and blocked dashboard rendering on a network
+ * fetch). Device local time is what the user sees on their own clock,
+ * so it is what the greeting must match.
+ */
 
 const HONORIFIC_PATTERN = /^(mr|mrs|ms|miss|mx|dr|prof|eng|engr|sir|chief)\.?$/i;
-
-/** @typedef {{ timezone: string; city: string; country: string; source: 'ip' | 'browser'; cachedAt?: number }} TimezoneInfo */
-
-/** @type {Promise<TimezoneInfo> | null} */
-let inFlightTzPromise = null;
 
 /**
  * @param {unknown} fullName
@@ -33,113 +37,43 @@ function isValidTimeZone(tz) {
   }
 }
 
-function readCachedTimezone() {
-  try {
-    const raw = sessionStorage.getItem(TZ_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      Date.now() - Number(parsed.cachedAt || 0) < TZ_CACHE_TTL_MS &&
-      isValidTimeZone(parsed.timezone)
-    ) {
-      return parsed;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return null;
-}
-
-/** @param {TimezoneInfo} info */
-function writeCachedTimezone(info) {
-  try {
-    sessionStorage.setItem(
-      TZ_CACHE_KEY,
-      JSON.stringify({ ...info, cachedAt: Date.now() })
-    );
-  } catch {
-    // ignore storage errors
-  }
-}
-
 /**
- * @param {string} url
- * @param {number} [timeoutMs]
- * @returns {Promise<Record<string, any> | null>}
+ * The user's current timezone as reported by their browser/device.
+ * Falls back to 'UTC' only if the platform reports nothing usable;
+ * the hour itself still comes from the local clock in that case.
  */
-async function fetchJsonWithTimeout(url, timeoutMs = 2200) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+export function getLocalTimezone() {
   try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) return null;
-    return await res.json();
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (isValidTimeZone(tz)) return tz;
   } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+    // fall through
   }
-}
-
-export async function resolveIpTimezone() {
-  const cached = readCachedTimezone();
-  if (cached) return cached;
-
-  if (inFlightTzPromise) return inFlightTzPromise;
-
-  inFlightTzPromise = (async () => {
-    // Primary IP geolocation lookup
-    const ipapi = await fetchJsonWithTimeout('https://ipapi.co/json/', 2200);
-    if (ipapi && isValidTimeZone(ipapi.timezone)) {
-      /** @type {TimezoneInfo} */
-      const info = {
-        timezone: ipapi.timezone,
-        city: String(ipapi.city || ''),
-        country: String(ipapi.country_name || ''),
-        source: 'ip',
-      };
-      writeCachedTimezone(info);
-      return info;
-    }
-
-    // Secondary IP geolocation fallback
-    const ipwho = await fetchJsonWithTimeout('https://ipwho.is/', 2200);
-    const ipwhoTz = typeof ipwho?.timezone === 'object' && ipwho?.timezone ? ipwho.timezone.id : undefined;
-    if (ipwho && ipwho.success !== false && isValidTimeZone(ipwhoTz)) {
-      /** @type {TimezoneInfo} */
-      const info = {
-        timezone: ipwhoTz,
-        city: String(ipwho.city || ''),
-        country: String(ipwho.country || ''),
-        source: 'ip',
-      };
-      writeCachedTimezone(info);
-      return info;
-    }
-
-    // Graceful browser timezone fallback if IP endpoints are unreachable
-    const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const fallbackTz = isValidTimeZone(browserTz) ? browserTz : 'UTC';
-    return /** @type {TimezoneInfo} */ ({
-      timezone: fallbackTz,
-      city: '',
-      country: '',
-      source: 'browser',
-    });
-  })().finally(() => {
-    inFlightTzPromise = null;
-  });
-
-  return inFlightTzPromise;
+  return 'UTC';
 }
 
 /**
- * @param {string} timezone
+ * Greeting period for an hour of the user's local day:
+ *   05:00–11:59  morning
+ *   12:00–16:59  afternoon
+ *   17:00–21:59  evening
+ *   22:00–04:59  night ("Good evening" — "good night" is a farewell,
+ *                not a greeting, so late-night sign-ins keep evening)
+ * @param {number} hour 0–23 local hour
+ */
+export function periodForHour(hour) {
+  if (hour >= 5 && hour < 12) return { period: 'morning', greeting: 'Good morning' };
+  if (hour >= 12 && hour < 17) return { period: 'afternoon', greeting: 'Good afternoon' };
+  if (hour >= 17 && hour < 22) return { period: 'evening', greeting: 'Good evening' };
+  return { period: 'night', greeting: 'Good evening' };
+}
+
+/**
+ * @param {string} timezone IANA timezone the hour is read in
  * @param {Date} [date]
  */
 export function getTimePeriodForTimezone(timezone, date = new Date()) {
-  const safeTz = isValidTimeZone(timezone) ? timezone : 'UTC';
+  const safeTz = isValidTimeZone(timezone) ? timezone : getLocalTimezone();
   let hour = date.getHours();
 
   try {
@@ -169,33 +103,56 @@ export function getTimePeriodForTimezone(timezone, date = new Date()) {
     localTime = '';
   }
 
-  if (hour >= 5 && hour < 12) {
-    return { period: 'morning', greeting: 'Good morning', hour, localTime };
-  }
-  if (hour >= 12 && hour < 17) {
-    return { period: 'afternoon', greeting: 'Good afternoon', hour, localTime };
-  }
-  return { period: 'evening', greeting: 'Good evening', hour, localTime };
+  return { ...periodForHour(hour), hour, localTime, timezone: safeTz };
 }
 
-/** @param {Partial<import('../types/kord.d.ts').KordUser> | null | undefined} user */
-export async function buildUserGreeting(user) {
+/**
+ * Synchronous: no network, no IP lookup. The timezone is the user's
+ * browser/device timezone and the hour is their local clock hour.
+ * @param {Partial<import('../types/kord.d.ts').KordUser> | null | undefined} user
+ * @param {Date} [date]
+ */
+export function buildUserGreeting(user, date = new Date()) {
   const firstName =
     String(user?.firstName || '').trim() ||
     extractFirstName(user?.fullName, user?.email?.split('@')[0] || 'there');
 
-  const tzInfo = await resolveIpTimezone();
-  const { period, greeting, localTime } = getTimePeriodForTimezone(tzInfo.timezone);
+  const timezone = getLocalTimezone();
+  const { period, greeting, localTime } = getTimePeriodForTimezone(timezone, date);
 
   return {
     text: `${greeting}, ${firstName}`,
     greeting,
     firstName,
     period,
-    timezone: tzInfo.timezone,
-    city: tzInfo.city,
-    country: tzInfo.country,
+    timezone,
     localTime,
-    source: tzInfo.source,
+    source: 'browser',
   };
+}
+
+/**
+ * Keep a rendered greeting correct while the page stays open across a
+ * period boundary (e.g. dashboard opened 11:58, still open at 12:01).
+ * The element must carry `data-user-greeting`. Checks every 30s and
+ * stops itself once the element leaves the DOM (route change), so no
+ * teardown hook is needed from the page.
+ * @param {ParentNode} root
+ * @param {Partial<import('../types/kord.d.ts').KordUser> | null | undefined} user
+ */
+export function bindLiveGreeting(root, user) {
+  const el = root.querySelector('[data-user-greeting]');
+  if (!el) return;
+  const refresh = () => {
+    const { text } = buildUserGreeting(user);
+    if (el.textContent !== text) el.textContent = text;
+  };
+  refresh();
+  const timer = setInterval(() => {
+    if (!el.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    refresh();
+  }, 30_000);
 }
