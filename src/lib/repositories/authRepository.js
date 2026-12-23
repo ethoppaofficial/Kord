@@ -165,11 +165,20 @@ function mapRecoverPasswordError(error) {
 }
 
 /**
- * @param {{
- *   supabaseClient?: import('../../types/kord.d.ts').AppSupabaseClient | null;
- * }} [opts]
- * @returns {import('../../types/kord.d.ts').AuthService}
+ * @param {{message?:string,code?:string}|null|undefined} error
+ * @returns {string}
  */
+function mapConfirmationError(error) {
+  const message=String(error?.message||''); const code=String(error?.code||'');
+  if(/captcha/i.test(message+code)) return 'Security verification failed. Complete the verification check and try again.';
+  const wait=message.match(/after (\d+) seconds?/i);
+  if(wait||/rate limit|too many|over_email_send_rate_limit/i.test(message+' '+code)) return wait?`Please wait ${wait[1]} seconds before requesting another confirmation email.`:'Too many confirmation emails requested. Please wait a few minutes and try again.';
+  if(/invalid.*email|email.*invalid/i.test(message)) return 'Enter a valid email address.';
+  return 'Unable to send a confirmation email right now. Please try again in a few minutes.';
+}
+/** @param {{message?:string,code?:string}|null|undefined} error */
+function isEmailNotConfirmed(error){return /email_not_confirmed/i.test(String(error?.code||''))||/email not confirmed|confirm your email/i.test(String(error?.message||''));}
+/** @param {{supabaseClient?: import('../../types/kord.d.ts').AppSupabaseClient | null}} [opts] @returns {import('../../types/kord.d.ts').AuthService} */
 export function createAuthService({ supabaseClient = supabase } = {}) {
   let recoveryMode = false;
   let localAuthPendingCount = 0;
@@ -352,7 +361,13 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
         // SEC-13 hook: only sent when a captcha widget supplied a token.
         ...(captchaToken ? { options: { captchaToken } } : {}),
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (isEmailNotConfirmed(error)) {
+          const err = /** @type {Error & {code?:string,email?:string}} */ (new Error('Please confirm your email before signing in. Check your inbox for the confirmation link, or resend it below.'));
+          err.code='email_not_confirmed'; err.email=cleanEmail; throw err;
+        }
+        throw new Error(error.message);
+      }
       const authUser = data?.user || data?.session?.user;
       if (authUser) {
         return await buildSupabaseSession(authUser, { throwOnSuspended: true });
@@ -390,6 +405,7 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
             last_name: cleanLast,
             full_name: cleanFull,
           },
+          emailRedirectTo: resolveAuthRedirectUrl('/auth/callback'),
           ...(captchaToken ? { captchaToken } : {}),
         },
       });
@@ -397,10 +413,25 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
       if (data?.session?.user) {
         return buildSupabaseSession(data.session.user);
       }
-      return getCurrentSession();
+      // Confirm-email ON: user created, no session until link clicked.
+      // Also covers already-registered email (Supabase returns obfuscated
+      // user with no session) without revealing which case it is.
+      return /** @type {{confirmationRequired:true,email:string,session:null,user:null}} */ ({ confirmationRequired: true, email: cleanEmail, session: null, user: null });
     } finally {
       localAuthPendingCount = Math.max(0, localAuthPendingCount - 1);
     }
+  }
+
+  /** @param {string} email @param {{captchaToken?:string}} [opts] */
+  async function resendConfirmation(email, { captchaToken } = {}) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!isValidEmail(cleanEmail)) throw new Error('Enter a valid email address.');
+    const client = getSupabaseClient();
+    const authApi = /** @type {any} */ (client.auth);
+    if (typeof authApi?.resend !== 'function') throw new Error('Unable to send a confirmation email right now. Please try again in a few minutes.');
+    const { error } = await authApi.resend({ type: 'signup', email: cleanEmail, options: { emailRedirectTo: resolveAuthRedirectUrl('/auth/callback'), ...(captchaToken ? { captchaToken } : {}) } });
+    if (error) throw new Error(mapConfirmationError(error));
+    return { sent: true, email: cleanEmail, note: 'If that email needs confirmation, a new confirmation link has been sent.' };
   }
 
   /**
@@ -487,6 +518,28 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
   /** @returns {Promise<import('../../types/kord.d.ts').OAuthCallbackState>} */
   async function resolveOAuthCallback() {
     const cb = parseRecoveryCallbackFromUrl();
+    const isConfirmation = cb.type === 'signup' || cb.type === 'email';
+    if (cb.tokenHash && isConfirmation) {
+      const cacheKey = `confirm:${cb.tokenHash}`;
+      stripRecoveryParamsFromUrl();
+      const cached = processedOAuthCallbacks.get(cacheKey);
+      if (cached) { const session = await getCurrentSession(); return cached.status==='authenticated'&&session?{status:'authenticated',session,error:null,kind:'confirmation'}:{status:'error',session,error:cached.error,kind:'confirmation'}; }
+      const authApi = supabaseClient ? /** @type {any} */ (supabaseClient.auth) : null;
+      if (!authApi || typeof authApi.verifyOtp !== 'function') { const msg='This confirmation link is invalid or cannot be verified. Request a new confirmation email below.'; processedOAuthCallbacks.set(cacheKey,{status:'error',error:msg}); return {status:'error',session:await getCurrentSession(),error:msg,kind:'confirmation'}; }
+      const existingSession = await getCurrentSession();
+      const { data, error } = await authApi.verifyOtp({ token_hash: cb.tokenHash, type: cb.type });
+      if (error || !data?.session?.user) { const msg=/expired/i.test(String(error?.message||''))?'This confirmation link has expired. Request a new confirmation email below.':'This confirmation link is invalid or has already been used. Request a new confirmation email below, or sign in if you already confirmed.'; processedOAuthCallbacks.set(cacheKey,{status:'error',error:msg}); return {status:'error',session:existingSession,error:msg,kind:'confirmation'}; }
+      let hydrated; try{hydrated=await buildSupabaseSession(data.session.user,{throwOnSuspended:true});}catch(err){const msg=err instanceof Error?err.message:'Unable to complete confirmation.';processedOAuthCallbacks.set(cacheKey,{status:'error',error:msg});return{status:'error',session:null,error:msg,kind:'confirmation'};}
+      if(!hydrated){const msg='Your learner profile could not be initialized. Please try signing in again.';processedOAuthCallbacks.set(cacheKey,{status:'error',error:msg});return{status:'error',session:null,error:msg,kind:'confirmation'};}
+      recoveryMode=false; processedOAuthCallbacks.set(cacheKey,{status:'authenticated',error:null});
+      return {status:'authenticated',session:hydrated,error:null,kind:'confirmation'};
+    }
+    if (isConfirmation && cb.hasAccessToken && !cb.error) {
+      stripRecoveryParamsFromUrl();
+      const session = await getCurrentSession();
+      if (session) return {status:'authenticated',session,error:null,kind:'confirmation'};
+      return {status:'error',session:null,error:'This confirmation link is invalid or has expired. Request a new confirmation email below.',kind:'confirmation'};
+    }
 
     if (cb.error || cb.errorCode || cb.errorDescription) {
       stripRecoveryParamsFromUrl();
@@ -494,7 +547,8 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
       return {
         status: 'error',
         session: existingSession,
-        error: mapOAuthErrorMessage(cb),
+        error: isConfirmation || cb.errorCode==='otp_expired' ? 'This confirmation link is invalid or has expired. Request a new confirmation email below.' : mapOAuthErrorMessage(cb),
+        kind: isConfirmation || cb.errorCode==='otp_expired' ? 'confirmation' : 'oauth',
       };
     }
 
@@ -1072,6 +1126,7 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
     getCurrentSessionResult,
     signIn,
     signUp,
+    resendConfirmation,
     mfaListFactors,
     mfaEnrollTotp,
     mfaChallenge,
@@ -1099,6 +1154,7 @@ export const getCurrentSession = defaultAuthService.getCurrentSession;
 export const getCurrentSessionResult = defaultAuthService.getCurrentSessionResult;
 export const signIn = defaultAuthService.signIn;
 export const signUp = defaultAuthService.signUp;
+export const resendConfirmation = defaultAuthService.resendConfirmation;
 export const signInWithGoogle = defaultAuthService.signInWithGoogle;
 export const resolveOAuthCallback = defaultAuthService.resolveOAuthCallback;
 export const recoverPassword = defaultAuthService.recoverPassword;

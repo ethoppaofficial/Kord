@@ -1,6 +1,7 @@
 import {
   signIn,
   signUp,
+  resendConfirmation,
   signInWithGoogle,
   recoverPassword,
   updatePassword,
@@ -157,13 +158,38 @@ function bindGoogleSignInButton({ root, buttonId, errorId, auth = null }) {
   });
 }
 
-/**
- * @param {{
- *   navigate: (path: string) => unknown;
- *   auth?: Partial<import('../../types/kord.d.ts').AuthService> | null;
- * }} params
- * @returns {import('../../types/kord.d.ts').PageView}
- */
+/** @param {{idPrefix:string,email?:string}} params */
+function renderResendConfirmationBlock({ idPrefix, email = '' }) {
+  return `<div id="${idPrefix}-resend-wrap" style="margin-top:16px;">
+    <div class="field"><label class="field-label" for="${idPrefix}-resend-email">Email address</label>
+    <input class="input" id="${idPrefix}-resend-email" type="email" autocomplete="email" placeholder="you@example.com" value="${escapeHtml(email)}" /></div>
+    ${renderTurnstileField({ id: `${idPrefix}-resend-turnstile` })}
+    <div id="${idPrefix}-resend-feedback" style="font-size:14px;margin:8px 0;" role="status" aria-live="polite"></div>
+    <button type="button" class="btn btn-secondary" id="${idPrefix}-resend-btn">Resend confirmation email</button>
+  </div>`;
+}
+/** @param {{root:HTMLElement,idPrefix:string,auth?:Partial<import('../../types/kord.d.ts').AuthService>|null}} params */
+function bindResendConfirmation({ root, idPrefix, auth = null }) {
+  const btn = /** @type {HTMLButtonElement|null} */ (root.querySelector(`#${idPrefix}-resend-btn`));
+  const emailInput = /** @type {HTMLInputElement|null} */ (root.querySelector(`#${idPrefix}-resend-email`));
+  const feedback = /** @type {HTMLElement|null} */ (root.querySelector(`#${idPrefix}-resend-feedback`));
+  if (!btn) return;
+  const captcha = bindTurnstileToSubmit({ container: /** @type {HTMLElement|null} */ (root.querySelector(`#${idPrefix}-resend-turnstile`)), submitBtn: btn, action: 'resend_confirmation' });
+  const doResend = auth?.resendConfirmation || resendConfirmation;
+  let pending=false; let cooldownUntil=0;
+  btn.addEventListener('click', async () => {
+    if (pending) return;
+    if (Date.now() < cooldownUntil) { if(feedback) feedback.textContent=`Please wait ${Math.ceil((cooldownUntil-Date.now())/1000)} seconds before requesting another confirmation email.`; return; }
+    pending=true; btn.dataset.captchaIdle='false'; btn.disabled=true; btn.textContent='Sending…';
+    try {
+      const res = await doResend(String(emailInput?.value||'').trim(), { captchaToken: captcha.getToken() || undefined });
+      cooldownUntil = Date.now()+60000;
+      if(feedback){feedback.style.color='var(--color-green)';feedback.textContent=(res?.note||'If that email needs confirmation, a new confirmation link has been sent.')+' You can request another in 60 seconds.';}
+    } catch(err){ if(feedback){feedback.style.color='var(--color-red)';feedback.textContent=err instanceof Error&&err.message?err.message:'Unable to send confirmation email.';} }
+    finally{pending=false;btn.dataset.captchaIdle='true';btn.textContent='Resend confirmation email';captcha.reset();}
+  });
+}
+/** @param {{navigate:(path:string)=>unknown,auth?:Partial<import('../../types/kord.d.ts').AuthService>|null}} params @returns {import('../../types/kord.d.ts').PageView} */
 export function renderLoginPage({ navigate, auth = null }) {
   const doSignIn = auth?.signIn || signIn;
   return {
@@ -196,6 +222,10 @@ export function renderLoginPage({ navigate, auth = null }) {
             <button type="submit" class="btn btn-primary" id="login-submit">Sign in</button>
           </form>
 
+          <div id="login-unconfirmed-wrap" hidden>
+            <p style="font-size:14px;">Didn't get the confirmation email? Resend it:</p>
+            ${renderResendConfirmationBlock({ idPrefix: 'login' })}
+          </div>
           ${renderGoogleSignInBlock({
             buttonId: 'login-google-btn',
             errorId: 'login-google-error',
@@ -221,6 +251,7 @@ export function renderLoginPage({ navigate, auth = null }) {
       const submitBtn = /** @type {HTMLButtonElement | null} */ (root.querySelector('#login-submit'));
       const formErr = root.querySelector('#login-form-error');
       const forgotBtn = root.querySelector('#open-forgot-password-btn');
+      bindResendConfirmation({ root, idPrefix: 'login', auth });
       const captcha = bindTurnstileToSubmit({
         container: /** @type {HTMLElement | null} */ (root.querySelector('#login-turnstile')),
         submitBtn,
@@ -266,6 +297,12 @@ export function renderLoginPage({ navigate, auth = null }) {
           if (formErr) {
             formErr.textContent = err instanceof Error && err.message ? err.message : 'Sign in failed.';
           }
+          if (/** @type {any} */ (err)?.code === 'email_not_confirmed' || /confirm your email/i.test(String(/** @type {any} */ (err)?.message||''))) {
+            const wrap = /** @type {HTMLElement|null} */ (root.querySelector('#login-unconfirmed-wrap'));
+            const resendEmail = /** @type {HTMLInputElement|null} */ (root.querySelector('#login-resend-email'));
+            if (resendEmail) resendEmail.value = payload.email;
+            if (wrap) wrap.hidden = false;
+          }
           if (submitBtn) {
             submitBtn.disabled = false;
             submitBtn.textContent = 'Sign in';
@@ -289,7 +326,7 @@ export function renderSignupPage({ navigate, auth = null }) {
   return {
     html: `
       <div class="auth-wrap">
-        <div class="card">
+        <div class="card" id="signup-card">
           <h1 class="page-title">Create your Kord account</h1>
           <p class="page-subtitle" style="margin-bottom:20px;">Start building visible skill evidence and unlock matched opportunities.</p>
 
@@ -392,10 +429,23 @@ export function renderSignupPage({ navigate, auth = null }) {
           submitBtn.textContent = 'Creating account…';
         }
         try {
-          const session = await doSignUp({
+          const result = await doSignUp({
             ...payload,
             captchaToken: captcha.getToken() || undefined,
           });
+          if (/** @type {any} */ (result)?.confirmationRequired) {
+            const card = root.querySelector('#signup-card');
+            if (card) {
+              card.innerHTML = `<h1 class="page-title">Check your email</h1>
+                <p class="page-subtitle">We sent a confirmation link to <strong>${escapeHtml(payload.email)}</strong>. Click it to confirm your account, then sign in. The link may take a few minutes; check spam/promotions too.</p>
+                ${renderResendConfirmationBlock({ idPrefix: 'signup', email: payload.email })}
+                <div style="margin-top:18px;font-size:14px;"><a href="/login" data-link>Back to sign in</a></div>`;
+              bindResendConfirmation({ root, idPrefix: 'signup', auth });
+            }
+            showToast('Confirmation email sent.', 'success');
+            return;
+          }
+          const session = /** @type {any} */ (result);
           showToast('Account created.', 'success');
           navigate(session?.user?.role === 'admin' ? '/admin' : '/dashboard');
         } catch (err) {
@@ -752,10 +802,11 @@ export function renderResetPasswordPage({
  * @param {{
  *   session?: import('../../types/kord.d.ts').AuthSession | null;
  *   oauthCallbackState?: import('../../types/kord.d.ts').OAuthCallbackState | null;
+ *   auth?: Partial<import('../../types/kord.d.ts').AuthService> | null;
  * }} [params]
  * @returns {import('../../types/kord.d.ts').PageView}
  */
-export function renderAuthCallbackPage({ session = null, oauthCallbackState = null } = {}) {
+export function renderAuthCallbackPage({ session = null, oauthCallbackState = null, auth = null } = {}) {
   const status = oauthCallbackState?.status;
   if (status === 'error' || status === 'missing_callback') {
     const errorMsg =
@@ -767,7 +818,7 @@ export function renderAuthCallbackPage({ session = null, oauthCallbackState = nu
       html: `
         <div class="auth-wrap">
           <div class="card" id="oauth-callback-error-state" role="alert">
-            <h1 class="page-title">Google sign-in incomplete</h1>
+            <h1 class="page-title">${oauthCallbackState?.kind === 'confirmation' ? 'Confirmation link invalid or expired' : 'Sign-in incomplete'}</h1>
             <p class="page-subtitle" style="margin-bottom:16px;">${escapeHtml(errorMsg)}</p>
             ${
               session
@@ -783,10 +834,11 @@ export function renderAuthCallbackPage({ session = null, oauthCallbackState = nu
                   : ''
               }
             </div>
+            ${session ? '' : `<p style="font-size:14px;margin-top:18px;">Waiting on an email confirmation? Resend the confirmation link:</p>${renderResendConfirmationBlock({ idPrefix: 'callback' })}`}
           </div>
         </div>
       `,
-      bind() {},
+      bind(root) { bindResendConfirmation({ root, idPrefix: 'callback', auth }); },
     };
   }
 
@@ -794,8 +846,8 @@ export function renderAuthCallbackPage({ session = null, oauthCallbackState = nu
     html: `
       <div class="auth-wrap">
         <div class="card" id="oauth-callback-loading" role="status" aria-live="polite">
-          <h1 class="page-title">Completing Google sign-in…</h1>
-          <p class="page-subtitle" style="margin-bottom:0;">Verifying your Google account and loading your Kord workspace.</p>
+          <h1 class="page-title">Completing sign-in…</h1>
+          <p class="page-subtitle" style="margin-bottom:0;">Verifying your account and loading your Kord workspace.</p>
         </div>
       </div>
     `,

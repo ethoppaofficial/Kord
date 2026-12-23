@@ -60,6 +60,7 @@ export interface OAuthCallbackState {
   status: 'authenticated' | 'error' | 'missing_callback';
   session: AuthSession | null;
   error: string | null;
+  kind?: 'oauth' | 'confirmation';
 }
 
 export interface SupabaseAuthErrorLike {
@@ -93,7 +94,7 @@ export interface SupabaseAuthLike {
   signUp(credentials: {
     email: string;
     password: string;
-    options?: { data?: Record<string, unknown>; captchaToken?: string };
+    options?: { data?: Record<string, unknown>; captchaToken?: string; emailRedirectTo?: string };
   }): Promise<{
     data: { user: SupabaseAuthUserLike | null; session: SupabaseAuthSessionLike | null };
     error: SupabaseAuthErrorLike | null;
@@ -106,6 +107,9 @@ export interface SupabaseAuthLike {
     email: string,
     options?: { redirectTo?: string; captchaToken?: string }
   ): Promise<{ data?: unknown; error: SupabaseAuthErrorLike | null }>;
+  resend?(params: { type: string; email: string; options?: { emailRedirectTo?: string; captchaToken?: string } }): Promise<{ data?: unknown; error: SupabaseAuthErrorLike | null }>;
+  verifyOtp?(params: { token_hash: string; type: string }): Promise<{ data: { user: SupabaseAuthUserLike | null; session: SupabaseAuthSessionLike | null }; error: SupabaseAuthErrorLike | null }>;
+  exchangeCodeForSession?(code: string, opts?: { flowId?: string }): Promise<{ data: { user?: SupabaseAuthUserLike | null; session: SupabaseAuthSessionLike | null }; error: SupabaseAuthErrorLike | null }>;
   mfa?: {
     enroll(params: { factorType: 'totp'; friendlyName?: string }): Promise<{
       data: {
@@ -240,7 +244,8 @@ export interface AuthService {
     email: string;
     password: string;
     captchaToken?: string;
-  }) => Promise<AuthSession | null>;
+  }) => Promise<any>;
+  resendConfirmation: (email: string, opts?: { captchaToken?: string }) => Promise<{ sent: boolean; email: string; note: string }>;
   mfaListFactors?: () => Promise<MfaFactor[]>;
   mfaEnrollTotp?: (opts?: { friendlyName?: string }) => Promise<MfaEnrollment>;
   mfaChallenge?: (opts: { factorId: string }) => Promise<{ challengeId: string }>;
