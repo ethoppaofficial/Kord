@@ -1319,6 +1319,11 @@ textarea {
   .app-main {
     padding: 20px 0 88px;
   }
+  /* Admins have no mobile bottom nav (single AdminLayout tab bar instead),
+     so no bottom clearance is needed. */
+  .app-shell--admin .app-main {
+    padding-bottom: 40px;
+  }
   .toast-stack {
     bottom: 74px;
   }

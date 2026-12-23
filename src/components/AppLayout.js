@@ -12,16 +12,13 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
   // Strict actor separation & guest gate:
   // - Guests only see Sign in / Create account (cannot browse Explore or Opportunities until signed in)
   // - Learners see Learner navigation
-  // - Admins see Admin navigation only
+  // - Admins get ONE navigation: the AdminLayout tab bar rendered by every
+  //   admin page (all six sections, scrollable on mobile). The header and
+  //   mobile bottom nav intentionally carry no admin links — previously both
+  //   repeated the same six destinations, so admins saw two nav bars (and
+  //   the mobile bar silently dropped Governance via slice(0, 5)).
   const navItems = isAdmin
-    ? [
-        { path: '/admin', label: 'Overview', icon: 'shield', exact: true },
-        { path: '/admin/submissions', label: 'Submissions', icon: 'fileText' },
-        { path: '/admin/content', label: 'Content', icon: 'book' },
-        { path: '/admin/quizzes', label: 'Quizzes', icon: 'award' },
-        { path: '/admin/opportunities', label: 'Opportunities', icon: 'briefcase' },
-        { path: '/admin/governance', label: 'Governance', icon: 'shield' },
-      ]
+    ? []
     : isLearner
       ? [
           { path: '/explore', label: 'Explore', icon: 'compass' },
@@ -53,7 +50,7 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
   const roleLabel = isAdmin ? 'Administrator' : 'Learner';
 
   return `
-    <div class="app-shell">
+    <div class="app-shell${isAdmin ? ' app-shell--admin' : ''}">
       <header class="site-header">
         <div class="container header-inner">
           <a href="${brandDestination}" data-link class="brand-link">
@@ -61,6 +58,9 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
             <span>Kord</span>
           </a>
 
+          ${
+            navItems.length
+              ? `
           <nav class="header-nav" aria-label="Primary navigation">
             ${navItems
               .map(
@@ -71,7 +71,9 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
                 `
               )
               .join('')}
-          </nav>
+          </nav>`
+              : ''
+          }
 
           <div class="header-actions">
             <button
@@ -144,7 +146,7 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
       </footer>
 
       ${
-        user
+        user && navItems.length
           ? `
         <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
           ${navItems

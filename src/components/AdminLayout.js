@@ -14,7 +14,7 @@ export function renderAdminLayout({ currentPath, innerHtml }) {
   ];
 
   return `
-    <div class="admin-subnav" aria-label="Admin navigation">
+    <nav class="admin-subnav" aria-label="Admin navigation">
       <div class="admin-subnav-inner">
         <div class="admin-tabs">
           ${tabs
@@ -28,7 +28,7 @@ export function renderAdminLayout({ currentPath, innerHtml }) {
         </div>
         <span class="status-tag status-blue">Administrator console</span>
       </div>
-    </div>
+    </nav>
     ${innerHtml}
   `;
 }
