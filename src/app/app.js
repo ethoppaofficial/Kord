@@ -205,6 +205,27 @@ export function mountApp(rootEl, options = {}) {
     }
   }
 
+  /**
+   * A null session right after sign-in is often a race (stale tab
+   * broadcast, refresh rotation settling), not a real sign-out.
+   * Before declaring the session ended, wait briefly and re-verify;
+   * return the live session if one exists so callers keep the UI
+   * and never toast over a successful sign-in.
+   *
+   * @returns {Promise<import('../types/kord.d.ts').AuthSession | null>}
+   */
+  async function confirmSessionEnded() {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    if (destroyed || localSignOutInProgress) return null;
+    const result = await resolveSessionWithRetry();
+    if (result.status === 'authenticated' && result.session?.user?.id) {
+      return result.session;
+    }
+    // 'error' is unknown, not signed out: keep last known session.
+    if (result.status === 'error') return lastKnownSession;
+    return null;
+  }
+
   function showConnectionProblemToast() {
     const now = Date.now();
     if (now - lastConnectionToastAt < 30000) return;
@@ -258,6 +279,17 @@ export function mountApp(rootEl, options = {}) {
     }
 
     if (prevUserId && !nextUserId) {
+      const stillSignedIn = await confirmSessionEnded();
+      if (destroyed || localSignOutInProgress) return;
+      if (stillSignedIn?.user?.id) {
+        lastKnownAuth = {
+          initialized: true,
+          userId: stillSignedIn.user.id,
+          role: stillSignedIn.user.role || null,
+        };
+        lastKnownSession = stillSignedIn;
+        return;
+      }
       lastKnownAuth = { initialized: true, userId: null, role: null };
       lastKnownSession = null;
       closeModal();
@@ -585,10 +617,19 @@ export function mountApp(rootEl, options = {}) {
       showConnectionProblemToast();
     }
 
-    const resolvedUserId = session?.user?.id || null;
-    const resolvedRole = session?.user?.role || null;
+    let resolvedUserId = session?.user?.id || null;
+    let resolvedRole = session?.user?.role || null;
 
     if (lastKnownAuth.initialized && !sessionCheckFailed) {
+      if (lastKnownAuth.userId && !resolvedUserId) {
+        const stillSignedIn = await confirmSessionEnded();
+        if (seq !== renderSeq || destroyed) return;
+        if (stillSignedIn?.user?.id) {
+          session = stillSignedIn;
+          resolvedUserId = stillSignedIn.user.id;
+          resolvedRole = stillSignedIn.user.role || null;
+        }
+      }
       if (lastKnownAuth.userId && !resolvedUserId) {
         lastKnownAuth = { initialized: true, userId: null, role: null };
         lastKnownSession = null;

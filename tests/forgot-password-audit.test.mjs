@@ -90,6 +90,37 @@ test('auth storage: legacy per-tab session migrates on first read', () => {
   assert.equal(legacyStore.map.has('kord-auth'), false);
 });
 
+test('auth storage: v2 key isolates new tabs from old-bundle tabs', () => {
+  const persistentStore = memoryStore();
+  const legacyStore = memoryStore();
+  // Old bundle session + verifier under the old key, both stores.
+  persistentStore.map.set('kord-auth', 'old-shared-session');
+  legacyStore.map.set('kord-auth', 'old-tab-session');
+  legacyStore.map.set('kord-auth-code-verifier', 'verifier-1');
+  const storage = createAuthStorage({
+    persistentStore: /** @type {Storage} */ (/** @type {unknown} */ (persistentStore)),
+    legacyStore: /** @type {Storage} */ (/** @type {unknown} */ (legacyStore)),
+  });
+  assert.ok(storage);
+  // Old session is NOT migrated: sharing its refresh-token family
+  // with old tabs revokes fresh sign-ins ("session ended").
+  assert.equal(storage.getItem('kord-auth-v2'), null);
+  // PKCE verifier migrates so in-flight email links still work.
+  assert.equal(storage.getItem('kord-auth-v2-code-verifier'), 'verifier-1');
+  assert.equal(persistentStore.map.get('kord-auth-v2-code-verifier'), 'verifier-1');
+  assert.equal(legacyStore.map.has('kord-auth-code-verifier'), false);
+  // Fresh sign-in writes v2 and clears every legacy copy.
+  storage.setItem('kord-auth-v2', 'fresh-session');
+  assert.equal(persistentStore.map.get('kord-auth-v2'), 'fresh-session');
+  assert.equal(persistentStore.map.has('kord-auth'), false);
+  assert.equal(legacyStore.map.has('kord-auth'), false);
+  // Sign-out clears v2 and legacy everywhere: no resurrection.
+  legacyStore.map.set('kord-auth', 'stale');
+  storage.removeItem('kord-auth-v2');
+  assert.equal(storage.getItem('kord-auth-v2'), null);
+  assert.equal(legacyStore.map.has('kord-auth'), false);
+});
+
 test('auth storage: write falls back to per-tab store when localStorage throws', () => {
   const legacyStore = memoryStore();
   const throwingStore = {

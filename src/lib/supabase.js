@@ -142,11 +142,17 @@ export function resolveAuthRedirectUrl(
  *   in every browser, by design. Auth logs confirmed the symptom
  *   (repeated logins, healthy token refresh) rather than a refresh
  *   or revocation failure.
- * - One-time migration: a session written by the old build into
- *   sessionStorage is copied to localStorage on first read and the
- *   per-tab copy removed, so deploying this does not sign anyone
- *   out. Sign-out removes keys from both stores so a stale legacy
- *   copy can never resurrect a session.
+ * - Storage key is versioned (`kord-auth-v2`): tabs still running
+ *   the pre-persistence bundle share the old `kord-auth` storage
+ *   key AND BroadcastChannel, so an old tab whose per-tab session
+ *   dies broadcasts SIGNED_OUT into new tabs and can overwrite /
+ *   revoke the fresh session — "session ended" right after a
+ *   successful sign-in. The v2 key isolates new tabs from old
+ *   ones. The old session is deliberately NOT migrated (sharing
+ *   its refresh-token family with old tabs is the bug); users
+ *   sign in once more. PKCE verifiers are migrated so in-flight
+ *   reset/OAuth links keep working. Sign-out removes v2 and
+ *   legacy keys from both stores.
  * - Trade-off, accepted: a persisted refresh token is readable by
  *   any script running on the origin, so XSS would have a longer
  *   window than with per-tab storage. Mitigations already live:
@@ -176,6 +182,22 @@ export function createAuthStorage({ persistentStore, legacyStore } = {}) {
   if (!persistent || !legacy || persistent === legacy) {
     return /** @type {Storage} */ (persistent || legacy);
   }
+  /** Pre-v2 key for a v2 key, e.g. kord-auth-v2-code-verifier -> kord-auth-code-verifier. @param {string} key */
+  const legacyKeyFor = (key) =>
+    key.startsWith('kord-auth-v2') ? `kord-auth${key.slice('kord-auth-v2'.length)}` : null;
+  /** @param {string} key */
+  const removeEverywhere = (key) => {
+    const legacyKey = legacyKeyFor(key);
+    for (const store of [persistent, legacy]) {
+      for (const k of legacyKey ? [key, legacyKey] : [key]) {
+        try {
+          store.removeItem(k);
+        } catch {
+          // Storage unavailable (private mode); nothing to remove.
+        }
+      }
+    }
+  };
   return /** @type {Storage} */ ({
     get length() {
       return persistent.length;
@@ -202,13 +224,21 @@ export function createAuthStorage({ persistentStore, legacyStore } = {}) {
       } catch {
         // Fall through to the legacy store below.
       }
+      // The v2 session itself is never migrated from the old key:
+      // its refresh-token family may still be live in old-bundle
+      // tabs, and sharing it is what revokes fresh sign-ins.
+      if (key === 'kord-auth-v2') return null;
+      const legacyKey = legacyKeyFor(key);
       try {
-        const legacyValue = legacy.getItem(key);
+        const legacyValue =
+          legacy.getItem(key) ??
+          (legacyKey ? persistent.getItem(legacyKey) ?? legacy.getItem(legacyKey) : null);
         if (legacyValue === null) return null;
-        // Migrate old per-tab session/verifier so the deploy does
-        // not sign anyone out; drop the legacy copy once moved.
+        // Migrate PKCE verifiers so in-flight reset/OAuth links
+        // keep working; drop legacy copies once moved.
         try {
           persistent.setItem(key, legacyValue);
+          if (legacyKey) removeEverywhere(legacyKey);
           legacy.removeItem(key);
         } catch {
           // Private mode: keep serving from the legacy store.
@@ -224,13 +254,7 @@ export function createAuthStorage({ persistentStore, legacyStore } = {}) {
     },
     /** @param {string} key */
     removeItem(key) {
-      for (const store of [persistent, legacy]) {
-        try {
-          store.removeItem(key);
-        } catch {
-          // Storage unavailable (private mode); nothing to remove.
-        }
-      }
+      removeEverywhere(key);
     },
     /**
      * @param {string} key
@@ -242,6 +266,8 @@ export function createAuthStorage({ persistentStore, legacyStore } = {}) {
         // No stale legacy copy may outlive a newer value.
         try {
           legacy.removeItem(key);
+          const legacyKey = legacyKeyFor(key);
+          if (legacyKey) removeEverywhere(legacyKey);
         } catch {
           // Ignore: getItem prefers the persistent value anyway.
         }
@@ -262,7 +288,7 @@ export const supabase = hasSupabaseEnv
   ? createClient(runtimeConfig.supabaseUrl, runtimeConfig.supabaseAnonKey, {
       auth: {
         storage: createAuthStorage(),
-        storageKey: 'kord-auth',
+        storageKey: 'kord-auth-v2',
         flowType: 'pkce',
         persistSession: true,
         autoRefreshToken: true,
