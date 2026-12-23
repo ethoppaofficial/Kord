@@ -1,246 +1,277 @@
-import { listOpportunities, adminUpsertOpportunity, adminDeleteOpportunity } from '../../lib/repositories/opportunityRepository.js';
+import { adminUpsertOpportunity, adminDeleteOpportunity } from '../../lib/repositories/opportunityRepository.js';
+import {
+  adminListOrganisations,
+  adminSetOrganisationVerification,
+  adminListOpportunities,
+  adminApproveFirstListing,
+  adminRejectListing,
+  adminModerateListing,
+} from '../../lib/repositories/adminOrganisationRepository.js';
 import { listSkills } from '../../lib/repositories/contentRepository.js';
-import { escapeHtml } from '../../lib/formatters.js';
+import { escapeHtml, safeHref, formatDate } from '../../lib/formatters.js';
 import { renderAdminLayout } from '../../components/AdminLayout.js';
-import { renderEmptyState } from '../../components/Common.js';
+import { renderEmptyState, renderStatusBadge } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';
+import { OPPORTUNITY_TYPES, WORK_MODES } from '../../lib/constants.js';
+
+const TYPES = OPPORTUNITY_TYPES.filter((t) => t !== 'All');
+const MODES = WORK_MODES.filter((m) => m !== 'All');
 
 /**
+ * Admin governance: organisation verification queue (separate from
+ * first-listing approval), listing review/moderation, legacy listings.
  * @param {import('../../types/kord.d.ts').RouteContext} ctx
  * @returns {Promise<import('../../types/kord.d.ts').PageView>}
  */
 export async function renderAdminOpportunitiesPage({ currentPath, rerender }) {
-  const [opportunities, skills] = await Promise.all([listOpportunities(), listSkills()]);
+  const [organisations, opportunities, skills] = await Promise.all([
+    adminListOrganisations(),
+    adminListOpportunities(),
+    listSkills(),
+  ]);
+  const pendingOrgs = organisations.filter((o) => o.verificationStatus === 'pending');
+  const pendingListings = opportunities.filter((o) => o.status === 'pending_review');
+
+  /** @param {import('../../types/kord.d.ts').Organisation} org */
+  const orgRow = (org) => {
+    const website = safeHref(org.websiteUrl);
+    return `<div class="divider-row" style="align-items:flex-start;"><div style="flex:1;">
+      <div style="font-weight:700;color:var(--color-navy);">${escapeHtml(org.name)}
+        ${renderStatusBadge(org.verificationStatus)}
+        <span class="status-tag ${org.directPublishingUnlocked ? 'status-green' : 'status-neutral'}">Direct publishing ${org.directPublishingUnlocked ? 'unlocked' : 'locked'}</span></div>
+      <div class="meta-line" style="margin-top:2px;">
+        <span>${escapeHtml(org.country || 'Country not given')}</span><span class="meta-sep">·</span>
+        <span>${escapeHtml(org.contactEmail || '')}</span><span class="meta-sep">·</span>
+        <span>${Number(org.memberCount || 0)} members</span><span class="meta-sep">·</span>
+        <span>${Number(org.opportunityCount || 0)} listings (${Number(org.pendingReviewCount || 0)} pending review)</span>
+      </div>
+      ${website ? `<div style="font-size:13px;"><a href="${escapeHtml(website)}" target="_blank" rel="noopener noreferrer">${escapeHtml(org.websiteUrl)}</a></div>` : ''}
+      ${org.description ? `<p style="font-size:13px;">${escapeHtml(org.description)}</p>` : ''}
+      ${org.verificationNotes ? `<p style="font-size:12px;color:var(--color-text-muted);">Private notes: ${escapeHtml(org.verificationNotes)}</p>` : ''}
+      ${org.verifiedAt ? `<p style="font-size:12px;">Verified ${escapeHtml(formatDate(org.verifiedAt))}${org.firstListingApprovedAt ? ` · First listing approved ${escapeHtml(formatDate(org.firstListingApprovedAt))}` : ''}</p>` : ''}
+      <div class="lab-grid-2" style="margin-top:8px;">
+        <input class="input" data-org-notes="${escapeHtml(org.id)}" placeholder="Private admin notes" aria-label="Private notes" />
+        <input class="input" data-org-feedback="${escapeHtml(org.id)}" placeholder="Feedback shown to employer" aria-label="Employer feedback" />
+      </div></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      ${org.verificationStatus !== 'verified' ? `<button type="button" class="btn btn-primary btn-sm" data-org-action="verify" data-org-id="${escapeHtml(org.id)}">Verify</button>` : ''}
+      ${['pending', 'verified'].includes(org.verificationStatus) ? `<button type="button" class="btn btn-danger btn-sm" data-org-action="reject" data-org-id="${escapeHtml(org.id)}">Reject</button>` : ''}
+      ${org.verificationStatus === 'verified' ? `<button type="button" class="btn btn-danger btn-sm" data-org-action="suspend" data-org-id="${escapeHtml(org.id)}">Suspend</button>` : ''}
+      ${['suspended', 'rejected'].includes(org.verificationStatus) ? `<button type="button" class="btn btn-secondary btn-sm" data-org-action="restore" data-org-id="${escapeHtml(org.id)}">Restore</button>` : ''}
+    </div></div>`;
+  };
+
+  /** @param {import('../../types/kord.d.ts').Opportunity} o */
+  const listingRow = (o) => {
+    const apply = safeHref(o.applyUrl);
+    return `<div class="divider-row" style="align-items:flex-start;"><div style="flex:1;">
+      <div style="font-weight:700;color:var(--color-navy);">${escapeHtml(o.title)}
+        ${renderStatusBadge(o.status || 'draft')}
+        ${o.isSample ? '<span class="status-tag status-neutral">Sample</span>' : ''}
+        ${o.organisationId ? '' : '<span class="status-tag status-blue">Legacy admin-managed</span>'}
+        ${o.organisationId ? `<span class="status-tag ${o.directPublishingUnlocked ? 'status-green' : 'status-amber'}">Direct publishing ${o.directPublishingUnlocked ? 'unlocked' : 'locked'}</span>` : ''}
+      </div>
+      <div class="meta-line" style="margin-top:2px;">
+        <span>${escapeHtml(o.organisationName || o.organization)}</span><span class="meta-sep">·</span>
+        <span>${escapeHtml(o.opportunityType)}</span><span class="meta-sep">·</span>
+        <span>${escapeHtml(o.workMode)}</span>
+        ${o.organisationVerificationStatus ? `<span class="meta-sep">·</span><span>Org: ${escapeHtml(o.organisationVerificationStatus)}</span>` : ''}
+      </div>
+      <div style="font-size:12px;color:var(--color-text-muted);margin-top:4px;">
+        Skills: ${escapeHtml((o.requiredSkillSlugs || []).join(', ') || 'None mapped')}
+        ${apply ? ` · <a href="${escapeHtml(apply)}" target="_blank" rel="noopener noreferrer">Application destination</a>` : ''}
+      </div>
+      ${o.reviewNotes ? `<p style="font-size:12px;">Employer feedback: ${escapeHtml(o.reviewNotes)}</p>` : ''}
+      ${o.internalReviewNotes ? `<p style="font-size:12px;color:var(--color-text-muted);">Internal notes: ${escapeHtml(o.internalReviewNotes)}</p>` : ''}
+      <div class="lab-grid-2" style="margin-top:8px;">
+        <input class="input" data-listing-feedback="${escapeHtml(o.id)}" placeholder="Feedback shown to employer (required to reject)" aria-label="Employer feedback" />
+        <input class="input" data-listing-internal="${escapeHtml(o.id)}" placeholder="Internal notes (private)" aria-label="Internal notes" />
+      </div></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      ${o.status === 'pending_review' ? `<button type="button" class="btn btn-primary btn-sm" data-approve-listing="${escapeHtml(o.id)}">Approve &amp; unlock</button>
+        <button type="button" class="btn btn-danger btn-sm" data-reject-listing="${escapeHtml(o.id)}">Reject</button>` : ''}
+      ${['published', 'pending_review'].includes(o.status || '') ? `<button type="button" class="btn btn-danger btn-sm" data-moderate="suspend" data-listing-id="${escapeHtml(o.id)}">Suspend</button>` : ''}
+      ${o.status !== 'closed' ? `<button type="button" class="btn btn-secondary btn-sm" data-moderate="close" data-listing-id="${escapeHtml(o.id)}">Close</button>` : ''}
+      ${['suspended', 'closed', 'rejected'].includes(o.status || '') ? `<button type="button" class="btn btn-secondary btn-sm" data-moderate="restore" data-listing-id="${escapeHtml(o.id)}">Restore</button>` : ''}
+      <button type="button" class="btn btn-danger btn-sm" data-del-opp="${escapeHtml(o.id)}">Delete</button>
+    </div></div>`;
+  };
 
   const innerHtml = `
-    <div class="page-header">
-      <div>
-        <h1 class="page-title">Manage Opportunities</h1>
-        <p class="page-subtitle">Curate internships, fellowships, apprenticeships, and junior roles mapped to Kord skill slugs.</p>
-      </div>
-    </div>
-
+    <div class="page-header"><div>
+      <h1 class="page-title">Manage Opportunities</h1>
+      <p class="page-subtitle">Organisation verification and first-listing approval are separate decisions. Verification alone never unlocks direct publishing.</p>
+    </div></div>
+    <section class="card" style="margin-bottom:18px;">
+      <h2 class="section-heading">Pending organisation verification (${pendingOrgs.length})</h2>
+      ${pendingOrgs.length === 0
+        ? renderEmptyState({ title: 'No organisations awaiting verification', message: 'New employer registrations will appear here.' })
+        : `<div class="divider-list">${pendingOrgs.map(orgRow).join('')}</div>`}
+    </section>
+    <section class="card" style="margin-bottom:18px;">
+      <h2 class="section-heading">Listings awaiting review (${pendingListings.length})</h2>
+      ${pendingListings.length === 0
+        ? renderEmptyState({ title: 'No listings awaiting review', message: 'First listings from verified organisations will appear here.' })
+        : `<div class="divider-list">${pendingListings.map(listingRow).join('')}</div>`}
+    </section>
+    <section class="card" style="margin-bottom:18px;">
+      <h2 class="section-heading">All organisations (${organisations.length})</h2>
+      ${organisations.length === 0
+        ? renderEmptyState({ title: 'No organisations registered', message: 'Employers register at /employer/register.' })
+        : `<div class="divider-list">${organisations.map(orgRow).join('')}</div>`}
+    </section>
     <div class="lab-split">
       <section class="card">
-        <h2 class="section-heading">Current listings (${opportunities.length})</h2>
-        ${
-          opportunities.length === 0
-            ? renderEmptyState({
-                title: 'No opportunities published yet',
-                message: 'Use the form to publish live internships, fellowships, apprenticeships, or junior roles.',
-              })
-            : `<div class="divider-list">
-                ${opportunities
-                  .map(
-                    (o) => `
-                  <div class="divider-row" style="align-items:flex-start;">
-                    <div>
-                      <div style="font-weight:700; color:var(--color-navy);">${escapeHtml(o.title)}</div>
-                      <div class="meta-line" style="margin-top:2px;">
-                        <span>${escapeHtml(o.organization)}</span>
-                        <span class="meta-sep" aria-hidden="true">·</span>
-                        <span>${escapeHtml(o.opportunityType)}</span>
-                        <span class="meta-sep" aria-hidden="true">·</span>
-                        <span>${escapeHtml(o.workMode)}</span>
-                      </div>
-                      <div style="font-size:12px; color:var(--color-text-muted); margin-top:4px;">
-                        Skills: ${(o.requiredSkillSlugs || []).join(', ') || 'None mapped'}
-                      </div>
-                    </div>
-                    <button type="button" class="btn btn-danger btn-sm" data-del-opp="${escapeHtml(o.id)}">Delete</button>
-                  </div>
-                `
-                  )
-                  .join('')}
-              </div>`
-        }
+        <h2 class="section-heading">All listings (${opportunities.length})</h2>
+        ${opportunities.length === 0
+          ? renderEmptyState({ title: 'No opportunities yet', message: 'Use the form to add a legacy admin-managed listing.' })
+          : `<div class="divider-list">${opportunities.map(listingRow).join('')}</div>`}
       </section>
-
       <aside class="card-workspace">
-        <h2 style="font-size:1.05rem; margin-bottom:12px;">Add opportunity</h2>
+        <h2 style="font-size:1.05rem;margin-bottom:12px;">Add legacy admin-managed opportunity</h2>
         <form id="admin-opp-form" class="form-stack">
-          <div class="field">
-            <label class="field-label" for="opp-title">Role title</label>
-            <input class="input" id="opp-title" name="title" required placeholder="e.g. Junior Civic Analyst" />
-          </div>
-          <div class="field">
-            <label class="field-label" for="opp-org">Organization</label>
-            <input class="input" id="opp-org" name="organization" required placeholder="e.g. Metro Insights Lab" />
-          </div>
+          <div class="field"><label class="field-label" for="opp-title">Role title</label>
+            <input class="input" id="opp-title" name="title" required maxlength="200" /></div>
+          <div class="field"><label class="field-label" for="opp-org">Organization</label>
+            <input class="input" id="opp-org" name="organization" required maxlength="200" /></div>
           <div class="lab-grid-2">
-            <div class="field">
-              <label class="field-label" for="opp-type">Type</label>
+            <div class="field"><label class="field-label" for="opp-type">Type</label>
               <select class="select" id="opp-type" name="opportunityType">
-                <option value="Internship">Internship</option>
-                <option value="Junior Role">Junior Role</option>
-                <option value="Apprenticeship">Apprenticeship</option>
-                <option value="Fellowship">Fellowship</option>
-                <option value="Project">Project</option>
-              </select>
-            </div>
-            <div class="field">
-              <label class="field-label" for="opp-mode">Work mode</label>
+                ${TYPES.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('')}
+              </select></div>
+            <div class="field"><label class="field-label" for="opp-mode">Work mode</label>
               <select class="select" id="opp-mode" name="workMode">
-                <option value="Remote">Remote</option>
-                <option value="Hybrid">Hybrid</option>
-                <option value="On-site">On-site</option>
-              </select>
-            </div>
+                ${MODES.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')}
+              </select></div>
           </div>
-          <div class="field">
-            <label class="field-label" for="opp-loc">Location</label>
-            <input class="input" id="opp-loc" name="location" value="Remote" required />
+          <div class="field"><label class="field-label" for="opp-loc">Location</label>
+            <input class="input" id="opp-loc" name="location" value="Remote" required maxlength="200" /></div>
+          <div class="field"><span class="field-label">Required skills</span>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              ${skills.map((s) => `<label style="display:flex;align-items:center;gap:8px;font-size:13px;">
+                <input type="checkbox" name="reqSkills" value="${escapeHtml(s.slug)}" />
+                <span>${escapeHtml(s.title)}</span></label>`).join('')}
+            </div></div>
+          <div class="field"><label class="field-label" for="opp-summary">Summary</label>
+            <textarea class="textarea" id="opp-summary" name="summary" style="min-height:76px;" required maxlength="2000"></textarea></div>
+          <div class="field"><label class="field-label" for="opp-apply-url">Original listing URL</label>
+            <input class="input" id="opp-apply-url" name="applyUrl" type="url" placeholder="https://careers.organization.example/role" /></div>
+          <div class="lab-grid-2">
+            <div class="field"><label class="field-label" for="opp-comp">Compensation</label>
+              <input class="input" id="opp-comp" name="compensation" maxlength="200" /></div>
+            <div class="field"><label class="field-label" for="opp-dur">Duration</label>
+              <input class="input" id="opp-dur" name="duration" maxlength="200" /></div>
           </div>
-          <div class="field">
-            <span class="field-label">Required skills</span>
-            <div style="display:flex; flex-direction:column; gap:6px;">
-              ${skills
-                .map(
-                  (s) => `
-                <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-                  <input type="checkbox" name="reqSkills" value="${escapeHtml(s.slug)}" />
-                  <span>${escapeHtml(s.title)}</span>
-                </label>
-              `
-                )
-                .join('')}
-            </div>
-          </div>
-          <div class="field">
-            <label class="field-label" for="opp-summary">Summary</label>
-            <textarea class="textarea" id="opp-summary" name="summary" style="min-height:76px;" required placeholder="Concise role overview shown on opportunity cards…"></textarea>
-          </div>
-          <div class="field">
-            <label class="field-label" for="opp-apply-url">Original listing URL</label>
-            <input class="input" id="opp-apply-url" name="applyUrl" type="url" placeholder="https://careers.organization.com/role" />
-          </div>
-
-          <details style="border:1px solid var(--color-blue-border); border-radius:8px; padding:10px 12px; background:var(--color-surface);">
-            <summary style="cursor:pointer; font-size:13px; font-weight:600; color:var(--color-navy);">
-              Role details, requirements &amp; organization tips (optional)
-            </summary>
-            <div class="form-stack" style="margin-top:12px;">
-              <div class="field">
-                <label class="field-label" for="opp-about-role">About the opportunity &amp; role</label>
-                <textarea class="textarea" id="opp-about-role" name="aboutRole" style="min-height:76px;" placeholder="Detailed context about the team, scope, and learning goals…"></textarea>
-              </div>
-              <div class="field">
-                <label class="field-label" for="opp-resp">Responsibilities (one per line)</label>
-                <textarea class="textarea" id="opp-resp" name="responsibilities" style="min-height:76px;" placeholder="Draft weekly stakeholder updates&#10;Collaborate on sprint QA"></textarea>
-              </div>
-              <div class="field">
-                <label class="field-label" for="opp-req">Requirements (one per line)</label>
-                <textarea class="textarea" id="opp-req" name="requirements" style="min-height:76px;" placeholder="Clear written communication&#10;Ability to collaborate across teams"></textarea>
-              </div>
-              <div class="lab-grid-2">
-                <div class="field">
-                  <label class="field-label" for="opp-comp">Compensation</label>
-                  <input class="input" id="opp-comp" name="compensation" placeholder="e.g. £24,000 / yr" />
-                </div>
-                <div class="field">
-                  <label class="field-label" for="opp-dur">Duration</label>
-                  <input class="input" id="opp-dur" name="duration" placeholder="e.g. 12 weeks" />
-                </div>
-              </div>
-              <div class="field">
-                <label class="field-label" for="opp-deadline">Application window / deadline</label>
-                <input class="input" id="opp-deadline" name="deadline" placeholder="e.g. Rolling review" />
-              </div>
-              <div class="field">
-                <label class="field-label" for="opp-about-org">About the organization</label>
-                <textarea class="textarea" id="opp-about-org" name="aboutOrg" style="min-height:68px;" placeholder="Mission and team culture…"></textarea>
-              </div>
-              <div class="field">
-                <label class="field-label" for="opp-how-apply">How to apply</label>
-                <textarea class="textarea" id="opp-how-apply" name="howToApply" style="min-height:68px;" placeholder="What applicants should attach or include…"></textarea>
-              </div>
-              <div class="field">
-                <label class="field-label" for="opp-tips">Organization tips (one per line)</label>
-                <textarea class="textarea" id="opp-tips" name="orgTipsList" style="min-height:68px;" placeholder="Link a verified Kord challenge brief&#10;Keep your cover note concise"></textarea>
-              </div>
-            </div>
-          </details>
-
+          <div class="field"><label class="field-label" for="opp-deadline">Application deadline</label>
+            <input class="input" id="opp-deadline" name="applicationDeadline" type="date" /></div>
           <button type="submit" class="btn btn-primary btn-sm">Publish opportunity</button>
         </form>
       </aside>
-    </div>
-  `;
+    </div>`;
 
   return {
     html: renderAdminLayout({ currentPath, innerHtml }),
     /** @param {HTMLElement} root */
     bind(root) {
-      root.querySelectorAll('[data-del-opp]').forEach((node) => {
+      /** @param {string} attr @param {string} id */
+      const inputValue = (attr, id) => {
+        const el = /** @type {HTMLInputElement | null} */ (
+          root.querySelector(`[${attr}="${CSS.escape(id)}"]`)
+        );
+        return el?.value.trim() || null;
+      };
+      /**
+       * @param {HTMLButtonElement} btn
+       * @param {() => Promise<unknown>} fn
+       * @param {string} done
+       */
+      const run = async (btn, fn, done) => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await fn();
+          showToast(done, 'success');
+          rerender({ silent: true });
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err instanceof Error ? err.message : 'Action failed.', 'error');
+        }
+      };
+      root.querySelectorAll('[data-org-action]').forEach((node) => {
         const btn = /** @type {HTMLButtonElement} */ (node);
-        btn.addEventListener('click', async () => {
-          if (btn.disabled) return;
-          btn.disabled = true;
-          try {
-            await adminDeleteOpportunity(btn.dataset.delOpp || '');
-            showToast('Opportunity removed.', 'success');
-            rerender({ silent: true });
-          } catch (err) {
-            btn.disabled = false;
-            showToast(err instanceof Error ? err.message : 'Unable to remove opportunity.', 'error');
-          }
+        btn.addEventListener('click', () => {
+          const action = btn.dataset.orgAction || '';
+          const id = btn.dataset.orgId || '';
+          if (['reject', 'suspend'].includes(action)
+              && !window.confirm(`${action === 'reject' ? 'Reject' : 'Suspend'} this organisation?`)) return;
+          run(btn, () => adminSetOrganisationVerification(id, action, {
+            notes: inputValue('data-org-notes', id),
+            feedback: inputValue('data-org-feedback', id),
+          }), `Organisation ${action} complete.`);
         });
       });
-
+      root.querySelectorAll('[data-approve-listing]').forEach((node) => {
+        const btn = /** @type {HTMLButtonElement} */ (node);
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.approveListing || '';
+          run(btn, () => adminApproveFirstListing(id, inputValue('data-listing-feedback', id)),
+            'Listing approved and published; direct publishing unlocked.');
+        });
+      });
+      root.querySelectorAll('[data-reject-listing]').forEach((node) => {
+        const btn = /** @type {HTMLButtonElement} */ (node);
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.rejectListing || '';
+          const feedback = inputValue('data-listing-feedback', id);
+          if (!feedback) { showToast('Enter employer feedback before rejecting.', 'error'); return; }
+          run(btn, () => adminRejectListing(id, feedback, inputValue('data-listing-internal', id)),
+            'Listing rejected. Direct publishing remains locked.');
+        });
+      });
+      root.querySelectorAll('[data-moderate]').forEach((node) => {
+        const btn = /** @type {HTMLButtonElement} */ (node);
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.listingId || '';
+          run(btn, () => adminModerateListing(id, btn.dataset.moderate || '', {
+            feedback: inputValue('data-listing-feedback', id) || undefined,
+            internalNotes: inputValue('data-listing-internal', id) || undefined,
+          }), 'Listing updated.');
+        });
+      });
+      root.querySelectorAll('[data-del-opp]').forEach((node) => {
+        const btn = /** @type {HTMLButtonElement} */ (node);
+        btn.addEventListener('click', () => {
+          if (!window.confirm('Permanently delete this listing? Prefer Close to keep history.')) return;
+          run(btn, () => adminDeleteOpportunity(btn.dataset.delOpp || ''), 'Opportunity removed.');
+        });
+      });
       root.querySelector('#admin-opp-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const form = /** @type {HTMLFormElement} */ (e.currentTarget);
         const submitBtn = /** @type {HTMLButtonElement | null} */ (form.querySelector('button[type="submit"]'));
         if (submitBtn?.disabled) return;
         if (submitBtn) submitBtn.disabled = true;
-
-        /** @param {FormDataEntryValue | null} val */
-        const splitLines = (val) =>
-          String(val || '')
-            .split('\n')
-            .map((s) => s.trim())
-            .filter(Boolean);
-
         try {
           const fd = new FormData(form);
-          const reqSkills = fd.getAll('reqSkills').map(String);
-          const workMode = String(fd.get('workMode'));
-          const compensation = String(fd.get('compensation') || '').trim();
-          const duration = String(fd.get('duration') || '').trim();
-          const deadline = String(fd.get('deadline') || '').trim();
-          const aboutOrg = String(fd.get('aboutOrg') || '').trim();
-          const howToApply = String(fd.get('howToApply') || '').trim();
-          const tips = splitLines(fd.get('orgTipsList'));
-
+          const deadline = String(fd.get('applicationDeadline') || '');
           await adminUpsertOpportunity({
             title: String(fd.get('title')),
             organization: String(fd.get('organization')),
             opportunityType: String(fd.get('opportunityType')),
-            workMode,
+            workMode: String(fd.get('workMode')),
             location: String(fd.get('location')),
             summary: String(fd.get('summary')),
-            aboutRole: String(fd.get('aboutRole') || '').trim(),
-            responsibilities: splitLines(fd.get('responsibilities')),
-            requirements: splitLines(fd.get('requirements')),
-            otherInfo:
-              compensation || duration || deadline
-                ? {
-                    compensation: compensation || 'Competitive / To be confirmed',
-                    duration: duration || 'Fixed term or ongoing',
-                    schedule: workMode,
-                    deadline: deadline || 'Open for applications',
-                  }
-                : undefined,
-            orgTips:
-              aboutOrg || howToApply || tips.length
-                ? {
-                    aboutOrg: aboutOrg || undefined,
-                    howToApply: howToApply || undefined,
-                    tips,
-                  }
-                : undefined,
+            compensation: String(fd.get('compensation') || '').trim() || null,
+            duration: String(fd.get('duration') || '').trim() || null,
+            applicationDeadline: deadline ? new Date(`${deadline}T23:59:59Z`).toISOString() : null,
+            otherInfo: {
+              compensation: String(fd.get('compensation') || '').trim() || undefined,
+              duration: String(fd.get('duration') || '').trim() || undefined,
+              schedule: String(fd.get('workMode')),
+              deadline: deadline || undefined,
+            },
             applyUrl: String(fd.get('applyUrl') || '').trim(),
-            requiredSkillSlugs: reqSkills,
+            requiredSkillSlugs: fd.getAll('reqSkills').map(String),
           });
           showToast('Opportunity published.', 'success');
           rerender({ silent: true });

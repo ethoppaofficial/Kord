@@ -54,7 +54,22 @@ as $$
   );
 $$;
 
-grant execute on function auth.uid(), auth.role() to anon, authenticated, service_role, supabase_admin;
+create or replace function auth.jwt()
+returns jsonb
+language sql
+stable
+as $$
+  select coalesce(
+    nullif(current_setting('request.jwt.claims', true), '')::jsonb,
+    jsonb_build_object(
+      'sub', nullif(current_setting('request.jwt.claim.sub', true), ''),
+      'role', nullif(current_setting('request.jwt.claim.role', true), ''),
+      'aal', coalesce(nullif(current_setting('request.jwt.claim.aal', true), ''), 'aal1')
+    )
+  );
+$$;
+
+grant execute on function auth.uid(), auth.role(), auth.jwt() to anon, authenticated, service_role, supabase_admin;
 
 create schema if not exists storage;
 grant usage on schema storage to anon, authenticated, service_role, supabase_admin;
@@ -181,17 +196,21 @@ const VALID_ROLES = new Set(['anon', 'authenticated', 'service_role', 'postgres'
 /**
  * @template T
  * @param {PGliteInstance} db
- * @param {{ role?: string; userId?: string | null }} actor
+ * @param {{ role?: string; userId?: string | null; aal?: string }} actor
  * @param {(tx: PGliteTransaction) => Promise<T>} fn
  * @returns {Promise<T>}
  */
-export async function asActor(db, { role = 'authenticated', userId = null } = {}, fn) {
+// Default aal2: live is_admin() requires MFA step-up (migration 19
+// restates it), and existing admin-flow tests model a stepped-up admin.
+// Pass aal: 'aal1' explicitly to test the step-up denial.
+export async function asActor(db, { role = 'authenticated', userId = null, aal = 'aal2' } = {}, fn) {
   if (!VALID_ROLES.has(role)) {
     throw new Error(`Invalid test role: ${role}`);
   }
   return db.transaction(async (tx) => {
     await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [userId || '']);
     await tx.query(`select set_config('request.jwt.claim.role', $1, true)`, [role]);
+    await tx.query(`select set_config('request.jwt.claim.aal', $1, true)`, [aal]);
     await tx.exec(`set local role ${role}`);
     return fn(tx);
   });

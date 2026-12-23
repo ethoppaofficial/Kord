@@ -684,3 +684,77 @@ export function validateLessonAssignmentSubmission({
   return { valid: Object.keys(errors).length === 0, errors };
 }
 
+
+export const OPPORTUNITY_TYPE_VALUES = [
+  'Internship', 'Junior Role', 'Apprenticeship', 'Fellowship', 'Project',
+  'Graduate Role', 'Full-time Role', 'Part-time Role', 'Contract', 'Volunteer',
+];
+export const WORK_MODE_VALUES = ['Remote', 'Hybrid', 'On-site'];
+
+/** @param {unknown} value */
+function isHttpsUrl(value) {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Employer organisation registration validation. Mirrors DB checks;
+ * the database remains the authority.
+ * @param {{ name?: string; websiteUrl?: string; contactEmail?: string; country?: string; description?: string; logoUrl?: string }} input
+ */
+export function validateOrganisationForm(input = {}) {
+  /** @type {Record<string, string>} */
+  const errors = {};
+  const name = String(input.name || '').trim();
+  if (name.length < 2 || name.length > 160) errors.name = 'Enter the organisation name (2–160 characters).';
+  if (!isValidUrl(input.websiteUrl)) errors.websiteUrl = 'Enter the official website as a valid http(s) URL.';
+  if (input.logoUrl && !isHttpsUrl(input.logoUrl)) errors.logoUrl = 'Logo must be an https URL.';
+  if (!isValidEmail(input.contactEmail)) errors.contactEmail = 'Enter a valid contact email.';
+  if (String(input.country || '').trim().length > 120) errors.country = 'Country is too long.';
+  if (String(input.description || '').length > 4000) errors.description = 'Description must be 4,000 characters or fewer.';
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
+/**
+ * Employer/admin opportunity form validation. `requireApplyUrl` is true
+ * for submit/publish (database requires https there too), false for drafts.
+ * @param {{ title?: string; opportunityType?: string; workMode?: string; location?: string; summary?: string; aboutRole?: string; applyUrl?: string; compensation?: string | null; duration?: string | null; applicationDeadline?: string | null; requiredSkillSlugs?: string[] }} input
+ * @param {{ requireApplyUrl?: boolean }} [opts]
+ */
+export function validateOpportunityForm(input = {}, { requireApplyUrl = false } = {}) {
+  /** @type {Record<string, string>} */
+  const errors = {};
+  const title = String(input.title || '').trim();
+  if (title.length < 3 || title.length > 200) errors.title = 'Enter a role title (3–200 characters).';
+  if (!OPPORTUNITY_TYPE_VALUES.includes(String(input.opportunityType || ''))) {
+    errors.opportunityType = 'Choose a valid opportunity type.';
+  }
+  if (!WORK_MODE_VALUES.includes(String(input.workMode || ''))) {
+    errors.workMode = 'Choose Remote, Hybrid or On-site.';
+  }
+  if (String(input.location || '').length > 200) errors.location = 'Location is too long.';
+  const summary = String(input.summary || '').trim();
+  if (!summary || summary.length > 2000) errors.summary = 'Enter a summary (up to 2,000 characters).';
+  if (String(input.aboutRole || '').length > 10000) errors.aboutRole = 'Role details must be 10,000 characters or fewer.';
+  const applyUrl = String(input.applyUrl || '').trim();
+  if (requireApplyUrl && !isHttpsUrl(applyUrl)) {
+    errors.applyUrl = 'A valid https application URL is required to submit or publish.';
+  } else if (applyUrl && !isValidUrl(applyUrl)) {
+    errors.applyUrl = 'Application URL must be a valid http(s) URL.';
+  }
+  if (String(input.compensation || '').length > 200) errors.compensation = 'Compensation is too long.';
+  if (String(input.duration || '').length > 200) errors.duration = 'Duration is too long.';
+  if (input.applicationDeadline && Number.isNaN(Date.parse(String(input.applicationDeadline)))) {
+    errors.applicationDeadline = 'Enter a valid deadline date.';
+  }
+  const slugs = input.requiredSkillSlugs || [];
+  if (!Array.isArray(slugs) || slugs.length > 20
+      || slugs.some((s) => !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(String(s)))) {
+    errors.requiredSkillSlugs = 'Required skills must be selected from the Kord catalogue.';
+  }
+  return { valid: Object.keys(errors).length === 0, errors };
+}

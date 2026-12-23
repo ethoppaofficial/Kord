@@ -993,6 +993,45 @@ export interface OpportunityMatchSkill {
   neededLabel?: string;
 }
 
+export type OpportunityStatus =
+  | 'draft' | 'pending_review' | 'published' | 'rejected' | 'closed' | 'suspended';
+export type VerificationStatus = 'pending' | 'verified' | 'rejected' | 'suspended';
+export type MemberRole = 'owner' | 'recruiter' | 'editor';
+
+export interface Organisation {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  websiteUrl?: string;
+  logoUrl?: string | null;
+  contactEmail?: string;
+  country?: string;
+  verificationStatus: VerificationStatus | string;
+  verificationFeedback?: string | null;
+  verificationNotes?: string | null;
+  verifiedAt?: string | null;
+  firstListingApprovedAt?: string | null;
+  directPublishingUnlocked?: boolean;
+  memberRole?: MemberRole | string;
+  membershipStatus?: string;
+  opportunityCount?: number;
+  pendingReviewCount?: number;
+  memberCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface OrganisationMember {
+  id: string;
+  organisationId: string;
+  userId: string;
+  memberRole: MemberRole | string;
+  membershipStatus: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface Opportunity {
   id: string;
   title: string;
@@ -1018,6 +1057,30 @@ export interface Opportunity {
     tips?: string[];
   };
   applyUrl?: string;
+  isSample?: boolean;
+  status?: OpportunityStatus | string;
+  organisationId?: string | null;
+  organisationSlug?: string | null;
+  organisationLogoUrl?: string | null;
+  organisationWebsiteUrl?: string | null;
+  organisationCountry?: string | null;
+  organisationName?: string | null;
+  organisationVerificationStatus?: string | null;
+  directPublishingUnlocked?: boolean;
+  compensation?: string | null;
+  duration?: string | null;
+  applicationDeadline?: string | null;
+  expiresAt?: string | null;
+  publishedAt?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  reviewNotes?: string | null;
+  internalReviewNotes?: string | null;
+  reviewedAt?: string | null;
+  focusSkill?: OpportunityMatchSkill & { skillScore?: number } | null;
+  projectedMatchPercent?: number;
+  projectedTargetLabel?: string;
+  breakdown?: Array<Record<string, unknown>>;
   publicationStatus?: PublicationStatus | string;
   matchPercent?: number;
   matchTier?: string;
@@ -1242,7 +1305,7 @@ export interface RouteContext {
 
 export interface RouteDefinition {
   pattern: string;
-  access: 'public' | 'auth_page' | 'recovery' | 'oauth_callback' | 'learner' | 'admin';
+  access: 'public' | 'auth_page' | 'recovery' | 'oauth_callback' | 'learner' | 'admin' | 'employer';
   render: (ctx: RouteContext) => Promise<PageView> | PageView;
 }
 

@@ -377,7 +377,7 @@ test('PostgreSQL RLS & Grants: strict anon blocks, column locks on questions, cr
       asActor(db, { role: 'authenticated', userId: learnerA.id }, (tx) =>
         tx.query(`insert into public.opportunities (title, organization) values ('Fake', 'Hack')`)
       ),
-    /row-level security/i
+    /row-level security|employer listings must belong to an organisation/i
   );
 
   for (const table of ['profiles', 'quizzes', 'questions', 'challenges', 'submissions', 'quiz_attempts', 'user_skills']) {

@@ -3,6 +3,8 @@ import { PROGRESSION_RANK, PROGRESSION_WEIGHT, PROGRESSION_LABEL } from '../cons
 import { getUserSkills } from './skillsRepository.js';
 import { listSkills } from './contentRepository.js';
 import { buildIdempotencyKey, runIdempotent } from '../idempotency.js';
+import { validateOpportunityForm } from '../validators.js';
+import { normaliseRequiredSkills } from './employerOpportunityRepository.js';
 
 /** @param {number} pct */
 export function getMatchTier(pct) {
@@ -18,28 +20,48 @@ export function getMatchTier(pct) {
  */
 export async function listOpportunities(clientOverride = supabase) {
   const client = requireSupabaseClient(clientOverride);
+  // Public view enforces published + unexpired + (legacy OR verified
+  // organisation) and exposes public columns only. The filter below is
+  // defence in depth; ranking semantics are unchanged.
   const { data, error } = await client
-    .from('opportunities')
+    .from('public_opportunities')
     .select('*')
     .order('created_at', { ascending: false });
   if (error) throw error;
-  return (data || []).map((o) => ({
-    id: o.id,
-    title: o.title,
-    organization: o.organization,
-    opportunityType: o.opportunity_type,
-    workMode: o.work_mode,
-    location: o.location,
-    summary: o.summary,
-    aboutRole: o.about_role || o.summary,
-    responsibilities: o.responsibilities || [],
-    requirements: o.requirements || [],
-    requiredSkills: o.required_skills || [],
-    requiredSkillSlugs: o.required_skill_slugs || [],
-    otherInfo: o.other_info || {},
-    orgTips: o.org_tips || {},
-    applyUrl: o.apply_url || '',
-  }));
+  const now = Date.now();
+  return (data || [])
+    .filter((o) => (o.status || 'published') === 'published'
+      && (!o.expires_at || Date.parse(o.expires_at) > now))
+    .map((o) => ({
+      id: o.id,
+      title: o.title,
+      organization: o.organization,
+      opportunityType: o.opportunity_type,
+      workMode: o.work_mode,
+      location: o.location,
+      summary: o.summary,
+      aboutRole: o.about_role || o.summary,
+      responsibilities: o.responsibilities || [],
+      requirements: o.requirements || [],
+      requiredSkills: o.required_skills || [],
+      requiredSkillSlugs: o.required_skill_slugs || [],
+      otherInfo: o.other_info || {},
+      orgTips: o.org_tips || {},
+      applyUrl: o.apply_url || '',
+      isSample: Boolean(o.is_sample),
+      status: o.status || 'published',
+      organisationId: o.organisation_id || null,
+      organisationSlug: o.organisation_slug || null,
+      organisationLogoUrl: o.organisation_logo_url || null,
+      organisationWebsiteUrl: o.organisation_website_url || null,
+      organisationCountry: o.organisation_country || null,
+      compensation: o.compensation || o.other_info?.compensation || null,
+      duration: o.duration || o.other_info?.duration || null,
+      applicationDeadline: o.application_deadline || null,
+      expiresAt: o.expires_at || null,
+      publishedAt: o.published_at || null,
+      createdAt: o.created_at || null,
+    }));
 }
 
 /**
@@ -325,33 +347,41 @@ export async function getOpportunityByIdForUser(oppId, userId, clientOverride = 
  */
 export async function adminUpsertOpportunity(payload, clientOverride = supabase) {
   const client = requireSupabaseClient(clientOverride);
+  const { requiredSkills, requiredSkillSlugs } = normaliseRequiredSkills(
+    payload.requiredSkills, payload.requiredSkillSlugs
+  );
+  const { valid, errors } = validateOpportunityForm({ ...payload, requiredSkillSlugs });
+  if (!valid) throw new Error(Object.values(errors)[0]);
+  if (!String(payload.organization || '').trim()) {
+    throw new Error('Organization is required.');
+  }
   const key = buildIdempotencyKey('admin-opp', payload.id || payload.title, payload.organization);
   return runIdempotent(key, async () => {
-    const reqSlugs = payload.requiredSkillSlugs || [];
-    const reqSkills = reqSlugs.map((slug) => ({ slug, neededLevel: 'practising' }));
-
-    const { data, error } = await client
-      .from('opportunities')
-      .upsert({
-        id: payload.id || undefined,
+    const { data, error } = await client.rpc('admin_upsert_opportunity', {
+      p_payload: {
+        id: payload.id || null,
         title: payload.title,
         organization: payload.organization,
-        opportunity_type: payload.opportunityType,
-        work_mode: payload.workMode,
+        opportunityType: payload.opportunityType,
+        workMode: payload.workMode,
         location: payload.location,
         summary: payload.summary,
-        about_role: payload.aboutRole || payload.summary,
+        aboutRole: payload.aboutRole || payload.summary,
         responsibilities: payload.responsibilities || [],
         requirements: payload.requirements || [],
-        required_skills: reqSkills,
-        required_skill_slugs: reqSlugs,
-        other_info: payload.otherInfo || {},
-        org_tips: payload.orgTips || {},
-        is_sample: false,
-        apply_url: payload.applyUrl ? String(payload.applyUrl).trim() : '',
-      })
-      .select()
-      .single();
+        // neededLevel preserved per skill (previously flattened).
+        requiredSkills,
+        requiredSkillSlugs,
+        otherInfo: payload.otherInfo || {},
+        orgTips: payload.orgTips || {},
+        applyUrl: payload.applyUrl ? String(payload.applyUrl).trim() : '',
+        compensation: payload.compensation || payload.otherInfo?.compensation || null,
+        duration: payload.duration || payload.otherInfo?.duration || null,
+        applicationDeadline: payload.applicationDeadline || null,
+        expiresAt: payload.expiresAt || payload.applicationDeadline || null,
+        status: payload.status || null,
+      },
+    });
     if (error) throw error;
     return data;
   });

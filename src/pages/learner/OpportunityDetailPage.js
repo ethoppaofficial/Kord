@@ -35,16 +35,16 @@ export async function renderOpportunityDetailPage({ params, session }) {
   if (focus) {
     if (focus.skillCheckQuizId) {
       nextSteps.push(
-        `Pass the ${focus.title} skill-check quiz with 70% or more to reach <strong>Demonstrated</strong>.`
+        `Pass the ${escapeHtml(focus.title)} skill-check quiz with 70% or more to reach <strong>Demonstrated</strong>.`
       );
     } else {
       nextSteps.push(
-        `Explore the ${focus.title} roadmap and complete the core learning activities.`
+        `Explore the ${escapeHtml(focus.title)} roadmap and complete the core learning activities.`
       );
     }
     if (focus.challengeId) {
       nextSteps.push(
-        `Submit the ${focus.title} practical challenge. A reviewed score of 70% or more reaches <strong>Verified</strong>.`
+        `Submit the ${escapeHtml(focus.title)} practical challenge. A reviewed score of 70% or more reaches <strong>Verified</strong>.`
       );
     }
   } else {
@@ -61,7 +61,7 @@ export async function renderOpportunityDetailPage({ params, session }) {
       <div class="page-header" style="align-items:flex-start; margin-bottom:22px;">
         <div>
           <h1 style="font-size:clamp(1.6rem, 2.8vw, 2.1rem); font-weight:800; letter-spacing:-0.025em; color:var(--color-navy);">
-            ${escapeHtml(opp.title)}
+            ${escapeHtml(opp.title)} ${opp.isSample ? '<span class="status-tag status-neutral" title="Sample listing">Sample</span>' : ''}
           </h1>
           <div style="font-size:15px; color:var(--color-text-secondary); margin-top:4px;">
             ${escapeHtml(opp.organization)}
@@ -215,11 +215,11 @@ export async function renderOpportunityDetailPage({ params, session }) {
             <div class="lab-grid-2" style="margin-bottom:18px;">
               <div style="padding:12px; background:var(--color-bg); border:1px solid var(--color-border); border-radius:8px;">
                 <div style="font-size:12px; color:var(--color-text-muted);">Compensation</div>
-                <div style="font-size:14px; font-weight:600; color:var(--color-navy); margin-top:2px;">${escapeHtml(otherInfo.compensation || 'To be confirmed')}</div>
+                <div style="font-size:14px; font-weight:600; color:var(--color-navy); margin-top:2px;">${escapeHtml(opp.compensation || otherInfo.compensation || 'To be confirmed')}</div>
               </div>
               <div style="padding:12px; background:var(--color-bg); border:1px solid var(--color-border); border-radius:8px;">
                 <div style="font-size:12px; color:var(--color-text-muted);">Duration &amp; commitment</div>
-                <div style="font-size:14px; font-weight:600; color:var(--color-navy); margin-top:2px;">${escapeHtml(otherInfo.duration || 'Standard term')}</div>
+                <div style="font-size:14px; font-weight:600; color:var(--color-navy); margin-top:2px;">${escapeHtml(opp.duration || otherInfo.duration || 'Standard term')}</div>
               </div>
               <div style="padding:12px; background:var(--color-bg); border:1px solid var(--color-border); border-radius:8px;">
                 <div style="font-size:12px; color:var(--color-text-muted);">Schedule &amp; location</div>
@@ -227,7 +227,7 @@ export async function renderOpportunityDetailPage({ params, session }) {
               </div>
               <div style="padding:12px; background:var(--color-bg); border:1px solid var(--color-border); border-radius:8px;">
                 <div style="font-size:12px; color:var(--color-text-muted);">Application window</div>
-                <div style="font-size:14px; font-weight:600; color:var(--color-navy); margin-top:2px;">${escapeHtml(otherInfo.deadline || 'Open')}</div>
+                <div style="font-size:14px; font-weight:600; color:var(--color-navy); margin-top:2px;">${escapeHtml(opp.applicationDeadline ? new Date(opp.applicationDeadline).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : otherInfo.deadline || 'Open')}</div>
               </div>
             </div>
 

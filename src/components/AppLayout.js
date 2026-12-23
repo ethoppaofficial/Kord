@@ -28,6 +28,7 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
           { path: '/skills', label: 'My Skills', icon: 'award' },
           { path: '/opportunities', label: 'Opportunities', icon: 'briefcase' },
           { path: '/dashboard', label: 'Dashboard', icon: 'layout' },
+          { path: '/employer', label: 'Employer', icon: 'briefcase' },
         ]
       : [
           { path: '/', label: 'Home', icon: 'compass', exact: true },

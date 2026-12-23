@@ -46,7 +46,8 @@ export function renderStatusBadge(status) {
     declared: { cls: 'status-neutral', ic: 'check', text: 'Declared' },
     pending: { cls: 'status-amber', ic: 'clock', text: 'Pending review' },
     submitted: { cls: 'status-amber', ic: 'clock', text: 'Submitted · Pending review' },
-    pending_review: { cls: 'status-amber', ic: 'clock', text: 'Awaiting grading' },
+    pending_review: { cls: 'status-amber', ic: 'clock', text: 'Pending review' },
+    closed: { cls: 'status-neutral', ic: 'check', text: 'Closed' },
     paused: { cls: 'status-amber', ic: 'pause', text: 'Paused' },
     needs_revision: { cls: 'status-amber', ic: 'alert', text: 'Needs revision' },
     draft: { cls: 'status-neutral', ic: 'clock', text: 'Draft' },
@@ -279,6 +280,7 @@ export function renderOpportunityCard(opp, { showDetailsButton = true, isSaved =
             <a href="/opportunities/${escapeHtml(opp.id)}" data-link style="color:var(--color-navy);">
               ${escapeHtml(opp.title)}
             </a>
+            ${opp.isSample ? '<span class="status-tag status-neutral" title="Sample listing">Sample</span>' : ''}
           </h3>
         </div>
         <div style="text-align:right; flex-shrink:0;">

@@ -104,5 +104,6 @@ export const PROGRESSION_LABEL = {
   verified: 'Verified',
 };
 
-export const OPPORTUNITY_TYPES = ['All', 'Internship', 'Junior Role', 'Apprenticeship', 'Fellowship', 'Project'];
+export const OPPORTUNITY_TYPES = ['All', 'Internship', 'Junior Role', 'Apprenticeship', 'Fellowship', 'Project', 'Graduate Role', 'Full-time Role', 'Part-time Role', 'Contract', 'Volunteer'];
+export const OPPORTUNITY_STATUSES = ['draft', 'pending_review', 'published', 'rejected', 'closed', 'suspended'];
 export const WORK_MODES = ['All', 'Remote', 'Hybrid', 'On-site'];

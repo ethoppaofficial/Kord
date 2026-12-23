@@ -40,6 +40,14 @@ import { renderAdminContentPage } from '../pages/admin/AdminContentPage.js';
 import { renderAdminQuizzesPage } from '../pages/admin/AdminQuizzesPage.js';
 import { renderAdminOpportunitiesPage } from '../pages/admin/AdminOpportunitiesPage.js';
 import { renderAdminGovernancePage } from '../pages/admin/AdminGovernancePage.js';
+import {
+  renderEmployerDashboardPage,
+  renderEmployerRegisterPage,
+  renderEmployerOrganisationPage,
+  renderEmployerOpportunitiesPage,
+  renderEmployerOpportunityNewPage,
+  renderEmployerOpportunityEditPage,
+} from '../pages/employer/EmployerPages.js';
 
 // Strict Access Policies:
 // - 'public': '/' landing page (authenticated admins automatically stay in /admin)
@@ -48,6 +56,8 @@ import { renderAdminGovernancePage } from '../pages/admin/AdminGovernancePage.js
 // - 'oauth_callback': '/auth/callback' (handles Google OAuth PKCE code exchange & errors)
 // - 'learner': strictly authenticated learner only (guests redirected to /login; admins isolated)
 // - 'admin': strictly authenticated admin only (guests redirected to /login; learners blocked)
+// - 'employer': authenticated non-admin (learner account + organisation
+//   membership; membership itself is database-enforced, admins isolated)
 /** @type {import('../types/kord.d.ts').RouteDefinition[]} */
 const ROUTES = [
   { pattern: '/', access: 'public', render: renderLandingPage },
@@ -78,6 +88,13 @@ const ROUTES = [
   { pattern: '/admin/quizzes', access: 'admin', render: renderAdminQuizzesPage },
   { pattern: '/admin/opportunities', access: 'admin', render: renderAdminOpportunitiesPage },
   { pattern: '/admin/governance', access: 'admin', render: renderAdminGovernancePage },
+
+  { pattern: '/employer', access: 'employer', render: renderEmployerDashboardPage },
+  { pattern: '/employer/register', access: 'employer', render: renderEmployerRegisterPage },
+  { pattern: '/employer/organisation', access: 'employer', render: renderEmployerOrganisationPage },
+  { pattern: '/employer/opportunities', access: 'employer', render: renderEmployerOpportunitiesPage },
+  { pattern: '/employer/opportunities/new', access: 'employer', render: renderEmployerOpportunityNewPage },
+  { pattern: '/employer/opportunities/:id/edit', access: 'employer', render: renderEmployerOpportunityEditPage },
 ];
 
 /**
@@ -600,7 +617,7 @@ export function mountApp(rootEl, options = {}) {
       }
 
       // Guest user hitting ANY protected route (Explore, Opportunities, Skills, Dashboard, Admin)
-      if ((matched.route.access === 'learner' || matched.route.access === 'admin') && !session) {
+      if ((matched.route.access === 'learner' || matched.route.access === 'admin' || matched.route.access === 'employer') && !session) {
         rootEl.innerHTML = '';
         showToast('Please sign in or create an account to continue.', 'info');
         window.history.replaceState({}, '', '/login');
@@ -632,7 +649,7 @@ export function mountApp(rootEl, options = {}) {
       }
 
       // Admin attempting to access Learner-only routes (Explore, Opportunities, Dashboard, etc.)
-      if (matched.route.access === 'learner' && role === 'admin') {
+      if ((matched.route.access === 'learner' || matched.route.access === 'employer') && role === 'admin') {
         rootEl.innerHTML = renderAppLayout({
           session,
           currentPath: pathname,
