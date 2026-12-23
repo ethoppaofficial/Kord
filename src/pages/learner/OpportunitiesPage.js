@@ -109,7 +109,7 @@ export async function renderOpportunitiesPage({ session }) {
       <div class="page-header">
         <div>
           <h1 class="page-title">Opportunities</h1>
-          <p class="page-subtitle">Ranked by your demonstrated and verified skill match. Open any listing for the full score breakdown, requirements, and application tips.</p>
+          <p class="page-subtitle">Ranked by your demonstrated and verified skill match. Open any listing for the full score breakdown, requirements, and application tips. <a href="/employer" data-link style="color:var(--color-text-muted);">For employers: publish an opportunity</a></p>
         </div>
         <span class="mono-num" id="opp-count" style="font-size:13px; color:var(--color-text-muted);">
           Showing ${initialList.length} of ${opportunities.length} listings

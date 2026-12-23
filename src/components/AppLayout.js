@@ -28,7 +28,9 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
           { path: '/skills', label: 'My Skills', icon: 'award' },
           { path: '/opportunities', label: 'Opportunities', icon: 'briefcase' },
           { path: '/dashboard', label: 'Dashboard', icon: 'layout' },
-          { path: '/employer', label: 'Employer', icon: 'briefcase' },
+          // Employer portal intentionally absent from learner navigation:
+          // registration stays open via the discreet footer "For employers"
+          // link; organisation members reach /employer the same way.
         ]
       : [
           { path: '/', label: 'Home', icon: 'compass', exact: true },
@@ -137,6 +139,7 @@ export function renderAppLayout({ session, currentPath, contentHtml }) {
         <div class="container" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
           <span>Kord — Learn. Practise. Demonstrate.</span>
           <span>Evidence-first skills &amp; opportunity lab</span>
+          ${isAdmin ? '' : '<a href="/employer" data-link style="color:var(--color-text-muted); font-size:13px;">For employers</a>'}
         </div>
       </footer>
 

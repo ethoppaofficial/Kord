@@ -156,3 +156,23 @@ test('admin can view full employer profile before verifying', async () => {
   assert.match(migration, /'listings'/);
   assert.match(migration, /is_admin\(\)/);
 });
+
+test('employer portal hidden from learner nav, discreet footer link remains', async () => {
+  const { renderAppLayout } = await import('../src/components/AppLayout.js');
+  const learner = renderAppLayout({
+    session: /** @type {never} */ ({ user: { role: 'learner', fullName: 'Test Learner', email: 't@example.com' } }),
+    currentPath: '/dashboard',
+    contentHtml: '<p>hi</p>',
+  });
+  const nav = learner.match(/<nav class="header-nav"[\s\S]*?<\/nav>/)?.[0] || '';
+  assert.doesNotMatch(nav, /\/employer/);
+  const mobile = learner.match(/mobile-bottom-nav[\s\S]*?<\/nav>/)?.[0] || '';
+  assert.doesNotMatch(mobile, /\/employer/);
+  assert.match(learner, /href="\/employer"[^>]*>For employers</);
+  const admin = renderAppLayout({
+    session: /** @type {never} */ ({ user: { role: 'admin', fullName: 'Admin', email: 'a@example.com' } }),
+    currentPath: '/admin',
+    contentHtml: '<p>hi</p>',
+  });
+  assert.doesNotMatch(admin, />For employers</);
+});
