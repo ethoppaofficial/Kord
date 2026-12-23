@@ -221,7 +221,21 @@ export function mountApp(rootEl, options = {}) {
         userId: incomingSession?.user?.id || null,
         role: incomingSession?.user?.role || null,
       };
+      if (incomingSession) {
+        lastKnownSession = incomingSession;
+      }
       closeModal();
+      // Supabase can deliver PASSWORD_RECOVERY after the reset page
+      // has already rendered its form (the callback was resolved
+      // during routing). Re-rendering then would wipe whatever the
+      // user has typed and steal focus, making the password boxes
+      // look dead. If the form is already on screen, keep it.
+      const alreadyOnResetForm =
+        window.location.pathname === '/reset-password' &&
+        rootEl.querySelector('#update-password-form');
+      if (alreadyOnResetForm) {
+        return;
+      }
       window.history.replaceState({}, '', '/reset-password');
       await renderCurrentRoute({ animateRoute: true });
       return;
@@ -710,6 +724,33 @@ export function mountApp(rootEl, options = {}) {
         ? `<div class="view-enter">${view.html}</div>`
         : view.html;
 
+      // Defence in depth for /reset-password: if a re-render happens
+      // while the user is typing a new password (late auth event,
+      // focus re-verification, …), carry the typed values and focus
+      // across instead of silently clearing the boxes.
+      /** @type {{ values: Record<string, string>; focusedId: string | null } | null} */
+      let preservedResetInput = null;
+      if (pathname === '/reset-password') {
+        const values = /** @type {Record<string, string>} */ ({});
+        for (const id of ['new-password', 'confirm-new-password']) {
+          const el = /** @type {HTMLInputElement | null} */ (
+            rootEl.querySelector(`#${id}`)
+          );
+          if (el && el.value) values[id] = el.value;
+        }
+        const activeId =
+          typeof document !== 'undefined' ? document.activeElement?.id : null;
+        if (Object.keys(values).length > 0) {
+          preservedResetInput = {
+            values,
+            focusedId:
+              activeId === 'new-password' || activeId === 'confirm-new-password'
+                ? activeId
+                : null,
+          };
+        }
+      }
+
       rootEl.innerHTML = renderAppLayout({
         session,
         currentPath: matched?.path || pathname,
@@ -719,6 +760,29 @@ export function mountApp(rootEl, options = {}) {
       bindShellEvents();
       if (typeof view.bind === 'function') {
         view.bind(rootEl);
+      }
+
+      if (preservedResetInput) {
+        for (const [id, value] of Object.entries(preservedResetInput.values)) {
+          const el = /** @type {HTMLInputElement | null} */ (
+            rootEl.querySelector(`#${id}`)
+          );
+          if (el && !el.disabled) el.value = value;
+        }
+        if (preservedResetInput.focusedId) {
+          const el = /** @type {HTMLInputElement | null} */ (
+            rootEl.querySelector(`#${preservedResetInput.focusedId}`)
+          );
+          if (el && typeof el.focus === 'function') {
+            el.focus();
+            try {
+              const end = el.value.length;
+              el.setSelectionRange(end, end);
+            } catch {
+              // Selection APIs are unavailable in some environments.
+            }
+          }
+        }
       }
     } catch (err) {
       if (seq !== renderSeq || destroyed) return;

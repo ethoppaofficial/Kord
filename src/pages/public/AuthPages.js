@@ -32,6 +32,7 @@ const GOOGLE_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden
  *   autocomplete: string;
  *   placeholder?: string;
  *   errorKey: string;
+ *   autofocus?: boolean;
  * }} params
  */
 function renderPasswordField({
@@ -41,12 +42,13 @@ function renderPasswordField({
   autocomplete,
   placeholder = 'At least 10 characters',
   errorKey,
+  autofocus = false,
 }) {
   return `
     <div class="field">
       <label class="field-label" for="${id}">${label}</label>
       <div class="password-input-wrap">
-        <input class="input password-input" id="${id}" name="${name}" type="password" autocomplete="${autocomplete}" placeholder="${placeholder}" required />
+        <input class="input password-input" id="${id}" name="${name}" type="password" autocomplete="${autocomplete}" placeholder="${placeholder}" required${autofocus ? ' autofocus' : ''} />
         <button
           type="button"
           class="password-toggle-btn"
@@ -609,6 +611,7 @@ export function renderResetPasswordPage({
               autocomplete: 'new-password',
               placeholder: 'At least 10 characters',
               errorKey: 'password',
+              autofocus: true,
             })}
 
             ${renderPasswordField({

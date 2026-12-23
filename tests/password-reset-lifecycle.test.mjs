@@ -42,6 +42,8 @@ function createMockSupabaseForRecovery({
   /** @type {Array<{ password?: string; data?: Record<string, unknown> }>} */
   const updateCalls = [];
   let signOutCount = 0;
+  /** @type {((event: string, session: unknown) => void) | null} */
+  let authStateCallback = null;
 
   const client = {
     auth: {
@@ -93,7 +95,9 @@ function createMockSupabaseForRecovery({
         if (options?.scope !== 'others') activeUser = null;
         return { error: null };
       },
-      onAuthStateChange() {
+      /** @param {(event: string, session: unknown) => void} callback */
+      onAuthStateChange(callback) {
+        authStateCallback = callback;
         return { data: { subscription: { unsubscribe() {} } } };
       },
     },
@@ -158,6 +162,13 @@ function createMockSupabaseForRecovery({
     getVerifyOtpCalls: () => verifyOtpCalls,
     getUpdateCalls: () => updateCalls,
     getSignOutCount: () => signOutCount,
+    /**
+     * @param {string} event
+     * @param {unknown} session
+     */
+    emitAuthEvent: (event, session) => {
+      authStateCallback?.(event, session);
+    },
   };
 }
 
@@ -475,4 +486,54 @@ test('Password reset form enforces validation, handles failed updateUser calls, 
   await flushMicrotasks();
   assert.equal(mock.getUpdateCalls().length, 2);
   assert.ok(rootEl.querySelector('#reset-password-success'));
+});
+
+test('Reset password inputs are editable and typed values survive late PASSWORD_RECOVERY events and re-renders', async () => {
+  const recoveryUser = {
+    id: 'supa-typing-1',
+    email: 'ada@kord.app',
+    user_metadata: { first_name: 'Ada', full_name: 'Ada Lovelace' },
+  };
+  const mock = createMockSupabaseForRecovery({
+    exchangeResult: {
+      data: { session: { user: recoveryUser } },
+      error: null,
+    },
+  });
+  const auth = createAuthService({ supabaseClient: mock.client });
+  assert.ok(harness, 'DOM harness installed');
+
+  setUrl('/reset-password?code=typing-code-1&type=recovery');
+  const rootEl = harness.createRoot();
+  const ctrl = mountApp(/** @type {HTMLElement} */ (/** @type {unknown} */ (rootEl)), {
+    auth,
+    supabaseClient: mock.client,
+  });
+  mountedApps.push(ctrl);
+  await ctrl.ready;
+
+  const passInput = rootEl.querySelector('#new-password');
+  const confirmInput = rootEl.querySelector('#confirm-new-password');
+  assert.ok(passInput && confirmInput, 'Password inputs render');
+  assert.equal(passInput.disabled, false, 'New password input must not be disabled');
+  assert.equal(confirmInput.disabled, false, 'Confirm input must not be disabled');
+  assert.equal(passInput.getAttribute('readonly'), null, 'New password input must not be readonly');
+  assert.equal(confirmInput.getAttribute('readonly'), null, 'Confirm input must not be readonly');
+
+  passInput.value = 'typedWhileEventArrives1';
+  confirmInput.value = 'typedWhileEventArrives1';
+
+  // Supabase may deliver PASSWORD_RECOVERY after the form already
+  // rendered; it must not wipe the boxes.
+  mock.emitAuthEvent('PASSWORD_RECOVERY', { user: recoveryUser });
+  await flushMicrotasks();
+  assert.equal(rootEl.querySelector('#new-password')?.value, 'typedWhileEventArrives1');
+  assert.equal(rootEl.querySelector('#confirm-new-password')?.value, 'typedWhileEventArrives1');
+
+  // Any other re-render of the reset route also preserves typing.
+  await ctrl.renderCurrentRoute();
+  await flushMicrotasks();
+  assert.equal(rootEl.querySelector('#new-password')?.value, 'typedWhileEventArrives1');
+  assert.equal(rootEl.querySelector('#confirm-new-password')?.value, 'typedWhileEventArrives1');
+  assert.equal(rootEl.querySelector('#new-password')?.disabled, false);
 });
