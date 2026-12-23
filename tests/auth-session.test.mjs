@@ -334,9 +334,14 @@ test('Shared Backend Sync: Learner submission saved in Tab 2 appears in Admin Ta
   );
 });
 
-test('Supabase Auth Configuration uses sessionStorage with storageKey kord-auth and clean lifecycle', async () => {
+test('Supabase Auth Configuration uses split storage with storageKey kord-auth and clean lifecycle', async () => {
   const supaSrc = fs.readFileSync(path.resolve('src/lib/supabase.js'), 'utf8');
-  assert.match(supaSrc, /storage:\s*typeof window !== 'undefined' \? window\.sessionStorage : undefined/);
+  // Session tokens per-tab (sessionStorage); PKCE verifiers in
+  // localStorage so email links opened in a new tab can exchange.
+  assert.match(supaSrc, /storage:\s*createAuthStorage\(\)/);
+  assert.match(supaSrc, /window\.sessionStorage/);
+  assert.match(supaSrc, /window\.localStorage/);
+  assert.match(supaSrc, /endsWith\('-code-verifier'\)/);
   assert.match(supaSrc, /storageKey:\s*['"]kord-auth['"]/);
   assert.match(supaSrc, /persistSession:\s*true/);
   assert.match(supaSrc, /autoRefreshToken:\s*true/);

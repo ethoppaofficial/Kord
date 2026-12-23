@@ -79,7 +79,7 @@ export function renderForgotPasswordSuccessBody({ email, note = '' }) {
     <div class="modal-feedback-success" role="status" aria-live="polite" id="forgot-modal-success">
       <div class="modal-feedback-header">
         <span class="modal-feedback-icon" aria-hidden="true">${icon('checkCircle', 20)}</span>
-        <strong class="modal-feedback-title">Reset instructions sent</strong>
+        <strong class="modal-feedback-title">Check your email</strong>
       </div>
       <p class="modal-feedback-copy">
         Recovery instructions were processed for <strong>${safeEmail}</strong>. ${escapeHtml(message)}
@@ -181,6 +181,9 @@ export function openForgotPasswordModal({
       setInputInvalidState(emailInput, false);
       submitting = true;
       if (submitBtn) {
+        // Stop the captcha binder re-enabling submit mid-request
+        // (e.g. token expiry/refresh callbacks).
+        submitBtn.dataset.captchaIdle = 'false';
         submitBtn.disabled = true;
         submitBtn.textContent = 'Sending reset link…';
       }
@@ -192,7 +195,7 @@ export function openForgotPasswordModal({
         const res = await doRecover(rawEmail, {
           captchaToken: captcha.getToken() || undefined,
         });
-        showToast('Password reset instructions sent.', 'success');
+        showToast('Reset request processed.', 'success');
 
         captcha.destroy();
         bodyEl.innerHTML = renderForgotPasswordSuccessBody({
@@ -233,6 +236,7 @@ export function openForgotPasswordModal({
         }
       } finally {
         submitting = false;
+        if (submitBtn) submitBtn.dataset.captchaIdle = 'true';
         if (bodyEl.querySelector('#forgot-password-modal-form')) {
           captcha.reset();
         }

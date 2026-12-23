@@ -117,7 +117,10 @@ test('createAuthService().recoverPassword interfaces with Supabase recoverPasswo
       },
     })),
   });
-  await assert.rejects(() => errorAuth.recoverPassword('learner@kord.app'), /Rate limit exceeded/);
+  await assert.rejects(
+    () => errorAuth.recoverPassword('learner@kord.app'),
+    /Too many reset requests/
+  );
 
   const unconfiguredAuth = createAuthService({ supabaseClient: null });
   await assert.rejects(
@@ -193,7 +196,10 @@ test('ForgotPasswordModal validates input, handles errors, and renders success f
   await form.dispatchEvent({ type: 'submit' });
   await flushMicrotasks();
   assert.equal(calls.length, 1);
-  assert.equal(formErr.textContent, 'Recovery service unavailable');
+  assert.equal(
+    formErr.textContent,
+    'Unable to send reset instructions right now. Please try again in a few minutes.'
+  );
   const submitBtn = qs('#forgot-modal-submit');
   assert.ok(submitBtn);
   assert.equal(submitBtn.disabled, false);
@@ -204,7 +210,8 @@ test('ForgotPasswordModal validates input, handles errors, and renders success f
   assert.equal(calls.length, 2);
   const successBox = qs('#forgot-modal-success');
   assert.ok(successBox, 'Success feedback panel is rendered');
-  assert.ok(successBox.textContent.includes('Reset instructions sent'));
+  assert.ok(successBox.textContent.includes('Check your email'));
+  assert.ok(successBox.textContent.includes('If an account exists'));
   assert.ok(successBox.textContent.includes('learner@example.com'));
   assert.equal(successPayload.current?.email, 'learner@example.com');
 

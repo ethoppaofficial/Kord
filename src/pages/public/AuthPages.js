@@ -458,15 +458,20 @@ export function renderForgotPasswordPage({ auth = null } = {}) {
         action: 'password_reset',
       });
 
+      let submitting = false;
       form?.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (submitting) return;
         const email = String(new FormData(form).get('email') || '').trim();
         const errEl = root.querySelector('[data-error-for="email"]');
         const errors = validateForgotPasswordForm({ email });
         if (errEl) errEl.textContent = errors.email || '';
         if (errors.email) return;
+        if (feedback) feedback.textContent = '';
 
+        submitting = true;
         if (submitBtn) {
+          submitBtn.dataset.captchaIdle = 'false';
           submitBtn.disabled = true;
           submitBtn.textContent = 'Sending…';
         }
@@ -476,7 +481,9 @@ export function renderForgotPasswordPage({ auth = null } = {}) {
           });
           if (feedback) {
             feedback.style.color = 'var(--color-green)';
-            feedback.textContent = res.note || 'Reset instructions sent. Check your inbox.';
+            feedback.textContent =
+              res.note ||
+              'If an account exists for that email, reset instructions have been sent.';
           }
           showToast('Reset request processed.', 'success');
         } catch (err) {
@@ -486,10 +493,13 @@ export function renderForgotPasswordPage({ auth = null } = {}) {
               err instanceof Error && err.message ? err.message : 'Unable to process request.';
           }
         } finally {
+          submitting = false;
           if (submitBtn) {
-            submitBtn.disabled = false;
+            submitBtn.dataset.captchaIdle = 'true';
             submitBtn.textContent = 'Send reset link';
           }
+          // Tokens are single-use: reset() disables submit until the
+          // fresh widget issues a new token.
           captcha.reset();
         }
       });

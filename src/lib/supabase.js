@@ -131,10 +131,101 @@ export function resolveAuthRedirectUrl(
   return `${resolvedOrigin}${cleanPath}`;
 }
 
+/**
+ * Auth storage split (forgot-password audit, 2026-12-23):
+ * - Session tokens stay in sessionStorage (per-tab, as before).
+ * - PKCE code-verifier entries go to localStorage. With the default
+ *   email template the recovery link returns ?code=... and exchanging
+ *   it needs the verifier created when the reset was requested. Email
+ *   links almost always open in a NEW tab (or mail-app browser), where
+ *   sessionStorage is empty, so a per-tab verifier made the default
+ *   reset link fail for most real users. A verifier alone is useless
+ *   without the single-use code from the email, and supabase-js
+ *   deletes it on exchange/sign-out, so persisting only verifier keys
+ *   across tabs of the same browser is a safe trade. It still cannot
+ *   help a different browser/device — that needs the token_hash email
+ *   template (dashboard), which /reset-password already supports.
+ *
+ * @param {{ sessionStore?: Storage | null; verifierStore?: Storage | null }} [opts]
+ * @returns {Storage | undefined}
+ */
+export function createAuthStorage({ sessionStore, verifierStore } = {}) {
+  const session =
+    sessionStore !== undefined
+      ? sessionStore
+      : typeof window !== 'undefined'
+        ? window.sessionStorage
+        : null;
+  const verifier =
+    verifierStore !== undefined
+      ? verifierStore
+      : typeof window !== 'undefined'
+        ? window.localStorage
+        : null;
+  if (!session && !verifier) return undefined;
+  if (!session || !verifier || session === verifier) {
+    return /** @type {Storage} */ (session || verifier);
+  }
+  /** @param {string} key */
+  const storeFor = (key) =>
+    String(key).endsWith('-code-verifier') ? verifier : session;
+  return /** @type {Storage} */ ({
+    get length() {
+      return session.length;
+    },
+    clear() {
+      session.clear();
+    },
+    /** @param {string} key */
+    getItem(key) {
+      try {
+        const value = storeFor(key).getItem(key);
+        if (value !== null) return value;
+        // A verifier write may have fallen back to sessionStorage
+        // (private mode); check there before giving up.
+        return storeFor(key) !== session ? session.getItem(key) : null;
+      } catch {
+        return null;
+      }
+    },
+    /** @param {number} index */
+    key(index) {
+      return session.key(index);
+    },
+    /** @param {string} key */
+    removeItem(key) {
+      try {
+        storeFor(key).removeItem(key);
+      } catch {
+        // Storage unavailable (private mode); nothing to remove.
+      }
+    },
+    /**
+     * @param {string} key
+     * @param {string} value
+     */
+    setItem(key, value) {
+      try {
+        storeFor(key).setItem(key, value);
+      } catch {
+        // localStorage may throw in private mode; fall back to the
+        // per-tab store so same-tab flows still work.
+        if (storeFor(key) !== session) {
+          try {
+            session.setItem(key, value);
+          } catch {
+            // Both stores unavailable; auth proceeds in-memory.
+          }
+        }
+      }
+    },
+  });
+}
+
 export const supabase = hasSupabaseEnv
   ? createClient(runtimeConfig.supabaseUrl, runtimeConfig.supabaseAnonKey, {
       auth: {
-        storage: typeof window !== 'undefined' ? window.sessionStorage : undefined,
+        storage: createAuthStorage(),
         storageKey: 'kord-auth',
         flowType: 'pkce',
         persistSession: true,

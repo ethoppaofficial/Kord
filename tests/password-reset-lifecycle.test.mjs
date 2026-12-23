@@ -86,9 +86,11 @@ function createMockSupabaseForRecovery({
         }
         return { data: { user: activeUser }, error: null };
       },
-      async signOut() {
+      /** @param {{ scope?: string }} [options] */
+      async signOut(options) {
         signOutCount += 1;
-        activeUser = null;
+        // scope 'others' keeps the current session (real semantics).
+        if (options?.scope !== 'others') activeUser = null;
         return { error: null };
       },
       onAuthStateChange() {
@@ -265,7 +267,9 @@ test('Valid PKCE recovery callback (?code=...) exchanges session, strips URL, up
   await returnLoginBtn.click();
   await flushMicrotasks();
 
-  assert.equal(mock.getSignOutCount(), 1);
+  // 1x scope 'others' after the password change + 1x local sign-out
+  // for Return to sign in.
+  assert.equal(mock.getSignOutCount(), 2);
   assert.equal(window.location.pathname, '/login');
   assert.ok(rootEl.querySelector('#login-form'));
 });
@@ -462,7 +466,7 @@ test('Password reset form enforces validation, handles failed updateUser calls, 
   await firstSubmitPromise;
   await flushMicrotasks();
 
-  assert.match(formErr.textContent, /different from old password/i);
+  assert.match(formErr.textContent, /different from your current one/i);
   assert.equal(submitBtn.disabled, false);
   assert.equal(rootEl.querySelector('#reset-password-success'), null);
 

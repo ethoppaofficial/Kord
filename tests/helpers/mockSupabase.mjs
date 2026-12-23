@@ -3347,7 +3347,11 @@ export function createCurriculumTestDatabase({ seedCurriculum = true } = {}) {
           }
           return { data: { user: u }, error: null };
         },
-        async signOut() {
+        /** @param {{ scope?: string }} [options] */
+        async signOut(options) {
+          // Real Supabase: scope 'others' revokes other sessions and
+          // keeps this one signed in (no SIGNED_OUT event here).
+          if (options?.scope === 'others') return { error: null };
           writeActiveUser(null);
           emitAuthEvent('SIGNED_OUT', null);
           return { error: null };

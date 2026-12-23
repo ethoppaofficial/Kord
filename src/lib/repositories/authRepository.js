@@ -134,6 +134,37 @@ function mapOAuthErrorMessage({ error = null, errorCode = null, errorDescription
 }
 
 /**
+ * Map a resetPasswordForEmail error to a user-safe message, or null
+ * when the outcome must look identical to success (enumeration-safe:
+ * Supabase already returns success for unknown emails, but never let a
+ * server message reveal whether an account exists). Raw server text
+ * is never shown: it leaks internals and reads as gibberish.
+ *
+ * @param {{ message?: string; code?: string; status?: number } | null | undefined} error
+ * @returns {string | null}
+ */
+function mapRecoverPasswordError(error) {
+  const message = String(error?.message || '');
+  const code = String(error?.code || '');
+  if (/captcha/i.test(message) || /captcha/i.test(code)) {
+    return 'Security verification failed. Complete the verification check and try again.';
+  }
+  const waitMatch = message.match(/after (\d+) seconds?/i);
+  if (waitMatch || /rate limit|too many requests|over_email_send_rate_limit/i.test(`${message} ${code}`)) {
+    return waitMatch
+      ? `Please wait ${waitMatch[1]} seconds before requesting another reset link.`
+      : 'Too many reset requests. Please wait a few minutes and try again.';
+  }
+  if (/user not found|no user|not registered|does not exist/i.test(message)) {
+    return null;
+  }
+  if (/invalid.*email|email.*invalid|unable to validate email/i.test(message)) {
+    return 'Enter a valid email address.';
+  }
+  return 'Unable to send reset instructions right now. Please try again in a few minutes.';
+}
+
+/**
  * @param {{
  *   supabaseClient?: import('../../types/kord.d.ts').AppSupabaseClient | null;
  * }} [opts]
@@ -400,7 +431,11 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
         : typeof authApi?.recoverPassword === 'function'
           ? await authApi.recoverPassword(cleanEmail, resetOptions)
           : null;
-    if (result?.error) throw new Error(result.error.message);
+    if (result?.error) {
+      const mapped = mapRecoverPasswordError(result.error);
+      // null = must be indistinguishable from success.
+      if (mapped) throw new Error(mapped);
+    }
     return { sent: true, email: cleanEmail, note: neutralNote };
   }
 
@@ -738,9 +773,36 @@ export function createAuthService({ supabaseClient = supabase } = {}) {
       throw new Error('Active password recovery or authenticated session required.');
     }
     const { error } = await client.auth.updateUser({ password: cleanPassword });
-    if (error) throw new Error(error.message);
+    if (error) {
+      const raw = String(error.message || '');
+      if (/same.*password|different from (the )?old/i.test(raw)) {
+        throw new Error('Choose a password different from your current one.');
+      }
+      if (/session|jwt|token|not authenticated|auth session missing/i.test(raw)) {
+        throw new Error(
+          'Your reset session has expired. Request a new reset link and try again.'
+        );
+      }
+      if (/weak|pwned|compromised/i.test(raw)) {
+        throw new Error(
+          'That password is too weak or has appeared in a data breach. Choose a stronger one.'
+        );
+      }
+      throw new Error('Unable to update your password. Please try again.');
+    }
     recoveryMode = false;
     stripRecoveryParamsFromUrl();
+    // A reset may follow account compromise: revoke every OTHER
+    // session so old sign-ins cannot outlive the password change.
+    // This session stays signed in; MFA factors are untouched, so an
+    // admin still needs AAL2 before admin pages/data unlock.
+    try {
+      if (typeof client.auth.signOut === 'function') {
+        await client.auth.signOut({ scope: 'others' });
+      }
+    } catch {
+      // Best-effort: the password change itself already succeeded.
+    }
     return getCurrentSession();
   }
 
