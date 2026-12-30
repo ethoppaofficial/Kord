@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): 20261221_flagship_14_curriculum_restructure.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- PROPOSAL ONLY — DO NOT APPLY TO PRODUCTION WITHOUT STEP 1 VERIFIED LIVE
 -- File: supabase/proposals/20261221_flagship_14_curriculum_restructure.sql
