@@ -1,3 +1,5 @@
+-- Supabase bootstrap SQL: 03_functions.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 03_functions.sql (Synchronized with migrations 000005-000006, 20261122000010, 20261123000011, and 20261129000015)
 
 -- 20261121000005_progression_functions.sql

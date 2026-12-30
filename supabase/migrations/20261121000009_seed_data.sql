@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261121000009_seed_data.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261121000009_seed_data.sql
 -- Idempotent curriculum seed data (7 categories, 99 skills, 4 courses, 32 phases, 64 lessons, 32 activities, 9 quizzes, 29 questions, 4 challenges, 5 opportunities)
 
