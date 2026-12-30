@@ -1,3 +1,7 @@
+/**
+ * Legacy curriculum seed data (test-only; not the live catalogue): catalogSkillsSeed.js. Exports: createCatalogSkills.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { DEFAULT_CATEGORIES } from '../constants.js';
 import { slugify } from '../formatters.js';
 

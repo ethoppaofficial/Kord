@@ -1,3 +1,7 @@
+/**
+ * Page module: AuthPages.js. Exports: renderLoginPage, renderSignupPage, renderForgotPasswordPage, renderResetPasswordPage, renderAuthCallbackPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import {
   signIn,
   signUp,

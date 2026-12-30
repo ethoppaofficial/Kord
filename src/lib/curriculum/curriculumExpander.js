@@ -1,4 +1,8 @@
 /**
+ * Legacy curriculum seed data (test-only; not the live catalogue): curriculumExpander.js. Exports: expandDomainLessonSpec.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
+/**
  * Curriculum Expansion & Domain Textbook Synthesis Engine
  *
  * Transforms compact course/lesson domain specifications across Kord's 59 catalog

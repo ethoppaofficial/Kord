@@ -1,3 +1,7 @@
+/**
+ * Type definitions: kord.d.ts.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export type UserRole = 'learner' | 'admin';

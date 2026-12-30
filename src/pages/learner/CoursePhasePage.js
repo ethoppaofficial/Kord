@@ -1,3 +1,7 @@
+/**
+ * Page module: CoursePhasePage.js. Exports: renderCoursePhasePage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { resolveCourseHierarchy, renderHierarchyGuard } from '../../lib/courseNavigation.js';
 import { togglePhaseActivityComplete } from '../../lib/repositories/progressRepository.js';
 import { escapeHtml } from '../../lib/formatters.js';

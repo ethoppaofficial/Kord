@@ -1,4 +1,8 @@
 /**
+ * Core library module: progressionEngine.js. Exports: computeProjectedCompletionDate, isGrandfatheredLessonAssignment, computeLessonLockState, computePhaseProgress, computeCourseProgress, computeOverallSkillCourseProgress.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
+/**
  * Pure Phase, Course & Skill Progression Evaluator.
  *
  * Rules:

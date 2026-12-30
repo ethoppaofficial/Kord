@@ -1,3 +1,7 @@
+/**
+ * Page module: CourseDetailsPage.js. Exports: renderCourseDetailsPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { resolveCourseHierarchy, renderHierarchyGuard } from '../../lib/courseNavigation.js';
 import { enrollInCourse, setCourseEnrollmentStatus } from '../../lib/repositories/progressRepository.js';
 import { renderCourseThumbnailHtml } from '../../lib/courseThumbnails.js';

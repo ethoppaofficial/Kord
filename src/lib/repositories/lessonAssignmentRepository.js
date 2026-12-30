@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): lessonAssignmentRepository.js. Exports: mapLessonAssignment, mapLessonAssignmentFile, mapLessonAssignmentSubmission, getLessonAssignments, getCourseLessonAssignments, adminUpsertLessonAssignment.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient, supabase } from '../supabase.js';
 import { buildIdempotencyKey, runIdempotent } from '../idempotency.js';
 import {

@@ -1,3 +1,7 @@
+/**
+ * Legacy curriculum seed data (test-only; not the live catalogue): digitalMarketingCourse.js. Exports: buildDigitalMarketingCourse.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { COURSE_THUMBNAILS } from '../../courseThumbnails.js';
 
 /**

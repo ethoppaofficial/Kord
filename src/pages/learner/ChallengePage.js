@@ -1,3 +1,7 @@
+/**
+ * Page module: ChallengePage.js. Exports: renderChallengePage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { getChallengeById } from '../../lib/repositories/contentRepository.js';
 import { resolveCourseHierarchy, renderHierarchyGuard } from '../../lib/courseNavigation.js';
 import { getUserSubmissions, submitChallengeEvidence } from '../../lib/repositories/submissionRepository.js';

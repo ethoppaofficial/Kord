@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): quizRepository.js. Exports: listAssessmentsForCourse, listAllQuizzes, getUserAllQuizAttempts, getQuizForLearner, getQuizAttempts, startQuizSession.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { supabase, requireSupabaseClient } from '../supabase.js';
 import { buildIdempotencyKey, runIdempotent } from '../idempotency.js';
 

@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261223000023_sec03_content_gating_backfill.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- SEC-03 content gating backfill (audit fix, 2026-12-23)
 --
 -- The enrollment + progression gating below has been live since the

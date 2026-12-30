@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): 20261220_flagship_14_orphan_cleanup.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- OPTION A: GUARDED ORPHAN-ONLY CLEANUP PROPOSAL — DO NOT RUN ON PRODUCTION
 --           WITHOUT EXPLICIT APPROVAL, DRY-RUN REVIEW, AND A FULL pg_dump!

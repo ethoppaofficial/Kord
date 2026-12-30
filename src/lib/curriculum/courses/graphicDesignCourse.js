@@ -1,3 +1,7 @@
+/**
+ * Legacy curriculum seed data (test-only; not the live catalogue): graphicDesignCourse.js. Exports: buildGraphicDesignCourse.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { COURSE_THUMBNAILS } from '../../courseThumbnails.js';
 
 /**

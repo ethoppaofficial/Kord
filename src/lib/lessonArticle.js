@@ -1,3 +1,7 @@
+/**
+ * Core library module: lessonArticle.js. Exports: renderFormattedInlineText, sanitizeRichTextHtml, richTextHtmlToMainBlocks, mainBlocksToHtml, countMainLessonWords, extractLessonArticle.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { escapeHtml } from './formatters.js';
 import { isSafeContentUrl, normalizeLessonBlock } from './contentPackage.js';
 import { renderVideoPlayerHtml, normalizeVideoEntry } from './videoProvider.js';

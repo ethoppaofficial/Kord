@@ -1,3 +1,7 @@
+/**
+ * Page module: EmployerPages.js. Exports: organisationStatusMessage, listingStatusMessage, renderEmployerDashboardPage, renderEmployerRegisterPage, renderEmployerOrganisationPage, renderEmployerOpportunitiesPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { escapeHtml, safeHref, formatDate } from '../../lib/formatters.js';
 import { renderEmptyState, renderErrorState, renderStatusBadge } from '../../components/Common.js';
 import { showToast } from '../../components/Toast.js';

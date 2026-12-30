@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261121000006_assessment_and_submission_functions.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261121000006_assessment_and_submission_functions.sql
 -- Hardened quiz grading, answer-key protection, practical submissions, admin grading, and curriculum management RPCs.
 

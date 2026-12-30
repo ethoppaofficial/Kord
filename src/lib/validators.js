@@ -1,3 +1,7 @@
+/**
+ * Core library module: validators.js. Exports: MIN_PASSWORD_LENGTH, isValidEmail, isValidUrl, validateLoginForm, validateForgotPasswordForm, validateResetPasswordForm.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 // SEC-06: minimum length for NEW passwords (signup / reset / change).
 // Sign-in deliberately does not enforce this, so existing accounts with
 // shorter legacy passwords are not locked out client-side.
