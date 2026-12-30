@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): 20261221_pdf_92p_184l_curriculum_alignment.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- KORD PDF CURRICULUM ALIGNMENT (92 PHASES / 184 LESSONS — ZERO DELETES)
 -- File: supabase/proposals/20261221_pdf_92p_184l_curriculum_alignment.sql

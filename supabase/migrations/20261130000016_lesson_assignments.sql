@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261130000016_lesson_assignments.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261130000016_lesson_assignments.sql
 -- Dedicated Lesson Assignment authoring, draft/versioned submissions, private multi-file attachments,
 -- administrator rubric grading, and authoritative sequential lesson progression gate.

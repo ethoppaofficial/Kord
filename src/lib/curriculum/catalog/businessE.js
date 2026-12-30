@@ -1,3 +1,7 @@
+/**
+ * Legacy curriculum seed data (test-only; not the live catalogue): businessE.js. Exports: BUSINESS_E_BUILDERS.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { buildDomainCourse } from '../courseBuilder.js';
 
 const RESOURCES = [
