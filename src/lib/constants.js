@@ -1,3 +1,7 @@
+/**
+ * Core library module: constants.js. Exports: DEFAULT_CATEGORIES, SKILL_LEVELS, DIFFICULTY_LEVELS, PUBLICATION_STATUSES, SECONDS_PER_QUESTION, ASSESSMENT_TYPES.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 export const DEFAULT_CATEGORIES = [
   {
     id: 'cat-communication',

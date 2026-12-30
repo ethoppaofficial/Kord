@@ -1,3 +1,7 @@
+/**
+ * Page module: OpportunitiesPage.js. Exports: getSavedOpportunityIds, toggleSavedOpportunity, renderOpportunitiesPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { listRankedOpportunities } from '../../lib/repositories/opportunityRepository.js';
 import { OPPORTUNITY_TYPES, WORK_MODES } from '../../lib/constants.js';
 import { escapeHtml } from '../../lib/formatters.js';

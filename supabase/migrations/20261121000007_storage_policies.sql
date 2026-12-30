@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261121000007_storage_policies.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261121000007_storage_policies.sql
 -- Hardened private evidence storage bucket, path validation, and immutable submitted evidence protection.
 

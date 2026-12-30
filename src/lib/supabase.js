@@ -1,3 +1,7 @@
+/**
+ * Core library module: supabase.js. Exports: resolveSupabaseRuntimeConfig, hasSupabaseEnv, isProdBuild, supabaseConfigError, normalizeApprovedOrigin, getAllowedAuthOrigins.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { createClient } from '@supabase/supabase-js';
 
 /**

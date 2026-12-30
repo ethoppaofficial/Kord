@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): submissionRepository.js. Exports: getUserSubmissions, submitChallengeEvidence, getSignedEvidenceUrl, adminListSubmissions, adminReviewSubmission.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient, supabase } from '../supabase.js';
 import { buildIdempotencyKey, runIdempotent } from '../idempotency.js';
 import {

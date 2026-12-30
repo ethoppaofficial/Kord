@@ -1,3 +1,7 @@
+/**
+ * UI component: Modal.js. Exports: closeModal, openModal.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import { escapeHtml } from '../lib/formatters.js';
 import { icon } from '../lib/icons.js';
 

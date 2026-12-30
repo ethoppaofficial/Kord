@@ -1,3 +1,7 @@
+/**
+ * Page module: SkillDetailPage.js. Exports: renderSkillDetailPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { getSkillBySlug } from '../../lib/repositories/contentRepository.js';
 import {
   getCourseEnrollments,

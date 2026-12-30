@@ -1,3 +1,7 @@
+/**
+ * Page module: DashboardPage.js. Exports: renderDashboardPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { getDashboardData } from '../../dashboard/dashboardData.js';
 import { escapeHtml, formatMinutes, formatDate } from '../../lib/formatters.js';
 import { bindLiveGreeting, buildUserGreeting } from '../../lib/greeting.js';

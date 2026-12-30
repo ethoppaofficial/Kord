@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261121000003_auth_and_profiles.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261121000003_auth_and_profiles.sql
 -- Hardened authentication, role protection, and controlled admin provisioning.
 

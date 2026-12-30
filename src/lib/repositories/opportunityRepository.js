@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): opportunityRepository.js. Exports: getMatchTier, listOpportunities, listRankedOpportunities, getOpportunityByIdForUser, adminUpsertOpportunity, adminDeleteOpportunity.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient, supabase } from '../supabase.js';
 import { PROGRESSION_RANK, PROGRESSION_WEIGHT, PROGRESSION_LABEL } from '../constants.js';
 import { getUserSkills } from './skillsRepository.js';

@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): verify_20261220_flagship_14_catalogue_restructure.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- READ-ONLY VERIFICATION QUERIES FOR LIVE SUPABASE (vqkoukltadvvhsvrelhy)
 -- Run BEFORE and AFTER approving 20261220_flagship_14_catalogue_restructure.sql

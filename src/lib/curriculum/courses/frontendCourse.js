@@ -1,3 +1,7 @@
+/**
+ * Legacy curriculum seed data (test-only; not the live catalogue): frontendCourse.js. Exports: buildFrontendCourse.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { COURSE_THUMBNAILS } from '../../courseThumbnails.js';
 import { buildFrontendPhasesPart1 } from './frontendLessons1.js';
 import { buildFrontendPhasesPart2 } from './frontendLessons2.js';

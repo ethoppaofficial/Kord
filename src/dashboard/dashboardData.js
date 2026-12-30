@@ -1,3 +1,7 @@
+/**
+ * Dashboard data shaping: dashboardData.js. Exports: buildTimeSeries, normalizeDashboardPayload, getDashboardData.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import { requireSupabaseClient, supabase } from '../lib/supabase.js';
 import { listRankedOpportunities } from '../lib/repositories/opportunityRepository.js';
 

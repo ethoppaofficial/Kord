@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): progressRepository.js. Exports: getCourseEnrollments, enrollInCourse, setCourseEnrollmentStatus, getLessonProgress, getActivityProgress, saveLessonNotes.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient, supabase } from '../supabase.js';
 import { buildIdempotencyKey, runIdempotent } from '../idempotency.js';
 

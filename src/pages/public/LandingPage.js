@@ -1,3 +1,7 @@
+/**
+ * Page module: LandingPage.js. Exports: renderLandingPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { escapeHtml } from '../../lib/formatters.js';
 import { icon } from '../../lib/icons.js';
 import { renderSkillCoverHtml } from '../../lib/skillCovers.js';

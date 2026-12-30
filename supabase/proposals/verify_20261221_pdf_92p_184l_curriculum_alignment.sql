@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): verify_20261221_pdf_92p_184l_curriculum_alignment.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- READ-ONLY VERIFICATION: 20261221_pdf_92p_184l_curriculum_alignment.sql
 -- =============================================================================

@@ -1,3 +1,7 @@
+/**
+ * Core library module: sessionLifecycle.js. Exports: registerSessionCleanup, runSessionCleanup, clearSessionCleanupCallbacks.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 /** @type {Set<() => void>} */
 const cleanupHandlers = new Set();
 

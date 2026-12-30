@@ -1,3 +1,7 @@
+/**
+ * UI component: Toast.js. Exports: showToast.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import { escapeHtml } from '../lib/formatters.js';
 import { icon } from '../lib/icons.js';
 

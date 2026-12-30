@@ -1,3 +1,7 @@
+/**
+ * UI component: LessonReader.js. Exports: renderLessonReaderHtml, bindLessonReader.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import { escapeHtml, safeHref } from '../lib/formatters.js';
 import {
   renderEditorialLectureHtml,

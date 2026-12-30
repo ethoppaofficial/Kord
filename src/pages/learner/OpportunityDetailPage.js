@@ -1,3 +1,7 @@
+/**
+ * Page module: OpportunityDetailPage.js. Exports: renderOpportunityDetailPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { getOpportunityByIdForUser } from '../../lib/repositories/opportunityRepository.js';
 import { escapeHtml, safeHref } from '../../lib/formatters.js';
 import { icon } from '../../lib/icons.js';

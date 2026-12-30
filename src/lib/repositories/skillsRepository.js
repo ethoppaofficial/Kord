@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): skillsRepository.js. Exports: getUserSkills, declareUserSkill.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient, supabase } from '../supabase.js';
 
 /**

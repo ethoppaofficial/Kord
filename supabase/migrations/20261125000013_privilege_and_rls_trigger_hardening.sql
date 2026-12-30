@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261125000013_privilege_and_rls_trigger_hardening.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261125000013_privilege_and_rls_trigger_hardening.sql
 -- Narrowly scoped remediation for remaining database privilege & RLS event-trigger issues:
 --   1. Revoke excessive TRUNCATE privilege from authenticated on 12 catalog/content tables.

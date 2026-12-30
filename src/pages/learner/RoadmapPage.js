@@ -1,3 +1,7 @@
+/**
+ * Page module: RoadmapPage.js. Exports: renderRoadmapPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { getCourseBySlug, getSkillBySlug } from '../../lib/repositories/contentRepository.js';
 import { renderCourseDetailsPage } from './CourseDetailsPage.js';
 import { renderSkillDetailPage } from './SkillDetailPage.js';

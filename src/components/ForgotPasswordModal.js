@@ -1,3 +1,7 @@
+/**
+ * UI component: ForgotPasswordModal.js. Exports: renderForgotPasswordFormBody, renderForgotPasswordSuccessBody, openForgotPasswordModal.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import { openModal } from './Modal.js';
 import { showToast } from './Toast.js';
 import { recoverPassword } from '../lib/repositories/authRepository.js';

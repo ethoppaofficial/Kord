@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): rollback_20261220_flagship_14_catalogue_restructure.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- LOGICAL ROLLBACK — DO NOT RUN ON PRODUCTION WITHOUT EXPLICIT APPROVAL
 -- File: supabase/proposals/rollback_20261220_flagship_14_catalogue_restructure.sql

@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): attemptUnlockRepository.js. Exports: getAttemptStatus, requestAttemptUnlock, adminListAttemptUnlocks, adminDecideAttemptUnlock.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient, supabase } from '../supabase.js';
 
 /**

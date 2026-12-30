@@ -1,3 +1,7 @@
+/**
+ * Page module: AdminGovernancePage.js. Exports: renderAdminGovernancePage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import {
   adminListUsers,
   adminSetAccountStatus,

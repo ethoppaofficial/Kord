@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): rollback_20261221_pdf_92p_184l_curriculum_alignment.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- NON-DESTRUCTIVE LOGICAL ROLLBACK: 20261221_pdf_92p_184l_curriculum_alignment
 -- Restores pre-PDF courses.title, phases.title/summary, and lessons.title/objectives.

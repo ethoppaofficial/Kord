@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): verify_20261221_flagship_14_curriculum_restructure.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- READ-ONLY VERIFICATION: 20261221_flagship_14_curriculum_restructure.sql
 -- Returns invariant checks comparing actual_value vs expected_value.

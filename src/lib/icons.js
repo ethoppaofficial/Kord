@@ -1,3 +1,7 @@
+/**
+ * Core library module: icons.js. Exports: kordLogoSvg, icon.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 export function kordLogoSvg() {
   return `
     <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">

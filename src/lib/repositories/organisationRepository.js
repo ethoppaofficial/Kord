@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): organisationRepository.js. Exports: registerOrganisation, getMyOrganisations, updateOrganisationProfile.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient, supabase } from '../supabase.js';
 import { validateOrganisationForm } from '../validators.js';
 

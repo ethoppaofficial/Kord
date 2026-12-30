@@ -1,3 +1,5 @@
+-- Supabase bootstrap SQL: 04_storage.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 04_storage.sql (Synchronized with migrations 000007, 20261122000010 and 20261223000021)
 
 -- 20261121000007_storage_policies.sql

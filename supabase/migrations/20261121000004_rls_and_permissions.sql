@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261121000004_rls_and_permissions.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261121000004_rls_and_permissions.sql
 -- Least-privilege table grants and strict Row Level Security policies across all tables.
 

@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261223000022_backup_schema_rls.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261223000022_backup_schema_rls.sql
 -- Authenticated role-matrix audit (2026-12-23): every public table has RLS
 -- and every backup/snapshot schema is already deny-all for anon/authenticated

@@ -1,3 +1,7 @@
+/**
+ * UI component: Common.js. Exports: renderProgressRail, renderStatusBadge, renderSkillCard, renderCourseCard, renderOpportunityCard, renderEmptyState.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import { escapeHtml } from '../lib/formatters.js';
 import { icon } from '../lib/icons.js';
 import { renderCourseThumbnailHtml } from '../lib/courseThumbnails.js';

@@ -1,3 +1,7 @@
+/**
+ * Page module: MySkillsPage.js. Exports: renderMySkillsPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import {
   listSkills,
   listAllCourses,

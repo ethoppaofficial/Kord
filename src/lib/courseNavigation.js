@@ -1,3 +1,7 @@
+/**
+ * Core library module: courseNavigation.js. Exports: resolveCourseHierarchy, renderHierarchyGuard.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { getCourseBySlug } from './repositories/contentRepository.js';
 import {
   getCourseEnrollments,

@@ -1,3 +1,7 @@
+/**
+ * Core library module: formatters.js. Exports: escapeHtml, safeHref, formatMinutes, formatDate, formatDateTime, slugify.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 /** @param {unknown} value */
 export function escapeHtml(value) {
   if (value === null || value === undefined) return '';

@@ -1,3 +1,7 @@
+/**
+ * Module: main.js.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import './styles/tokens.css';
 import './styles/globals.css';
 import { mountApp } from './app/app.js';

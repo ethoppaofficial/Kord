@@ -1,4 +1,8 @@
 /**
+ * Core library module: greeting.js. Exports: extractFirstName, getLocalTimezone, periodForHour, getTimePeriodForTimezone, buildUserGreeting, bindLiveGreeting.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
+/**
  * Dashboard greeting, based on the user's own device timezone and clock.
  *
  * The greeting deliberately follows the browser's local time

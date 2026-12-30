@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261223000021_storage_hardening.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261223000021_storage_hardening.sql
 -- Storage policies audit fixes (2026-12-23). Snapshot of pre-change bucket,
 -- policies and function definitions: schema storage_audit_backup_20261223.

@@ -1,4 +1,8 @@
 /**
+ * App shell: router.js. Exports: matchRoute.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
+/**
  * Decode a path segment without throwing on malformed percent-encoding
  * (e.g. /skills/%E0%A4%A). Returns null so the route simply does not
  * match and the caller renders its not-found state instead of a blank

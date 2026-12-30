@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): adminOverviewRepository.js. Exports: getAdminOverviewStats.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient } from '../supabase.js';
 
 /**

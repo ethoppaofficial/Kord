@@ -1,4 +1,8 @@
 /**
+ * Core library module: assessmentEngine.js. Exports: SECONDS_PER_QUESTION, isManualQuestionType, computeAssessmentDurationSeconds, formatTimerSeconds, resolveAssessmentBankReadiness, shuffleArray.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
+/**
  * Unified assessment selection, option shuffling, timer calculation, and grading engine.
  * Auto-grades objective/structured question formats and routes written/practical items
  * into manual administrator review without exposing grading keys before submission.

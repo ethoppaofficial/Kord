@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): restore_20261220_flagship_14_orphan_cleanup.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- RECOVERY / RESTORE FOR OPTION A ORPHAN-ONLY CLEANUP (Hardened H.2)
 -- File: supabase/proposals/restore_20261220_flagship_14_orphan_cleanup.sql

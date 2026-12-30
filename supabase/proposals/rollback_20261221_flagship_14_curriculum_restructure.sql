@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): rollback_20261221_flagship_14_curriculum_restructure.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- NON-DESTRUCTIVE LOGICAL ROLLBACK: 20261221_flagship_14_curriculum_restructure
 -- Restores pre-Step-2 state from curriculum_restructure_backup without deleting

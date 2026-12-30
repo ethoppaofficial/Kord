@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261223000024_audit_fixes_pass_mark_attempts_shuffle.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- Audit fixes (2026-12-23): assignment pass mark, quiz attempt caps,
 -- knowledge-check option shuffling, Active Listening cross-reference.
 --

@@ -1,4 +1,8 @@
 /**
+ * Core library module: reviewPolicy.js. Exports: MAX_ATTEMPTS, TURNAROUND_TARGET_BUSINESS_DAYS, TURNAROUND_MAX_BUSINESS_DAYS, TURNAROUND_TEXT, businessDaysBetween, queueAge.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
+/**
  * Resubmission & turnaround policy (approved 2026-12-22).
  * 3 attempts per lesson assignment / challenge (initial + 2 resubmits);
  * after the final failed attempt the learner requests an admin unlock and

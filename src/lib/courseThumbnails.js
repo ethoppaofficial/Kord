@@ -1,3 +1,7 @@
+/**
+ * Core library module: courseThumbnails.js. Exports: COURSE_THUMBNAILS, resolveCourseThumbnail, renderCourseThumbnailHtml.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { escapeHtml } from './formatters.js';
 
 /**

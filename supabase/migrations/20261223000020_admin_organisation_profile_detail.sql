@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261223000020_admin_organisation_profile_detail.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- Admin organisation profile detail: extend admin_list_organisations with
 -- owner identity, membership list and listing summaries so an administrator
 -- can inspect the full employer profile before verifying. Additive and

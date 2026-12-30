@@ -1,3 +1,7 @@
+/**
+ * Page module: AdminOpportunitiesPage.js. Exports: renderAdminOpportunitiesPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { adminUpsertOpportunity, adminDeleteOpportunity } from '../../lib/repositories/opportunityRepository.js';
 import {
   adminListOrganisations,

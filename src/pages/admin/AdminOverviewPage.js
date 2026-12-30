@@ -1,3 +1,7 @@
+/**
+ * Page module: AdminOverviewPage.js. Exports: renderAdminOverviewPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { getAdminOverviewStats } from '../../lib/repositories/adminOverviewRepository.js';
 import { escapeHtml } from '../../lib/formatters.js';
 import { bindLiveGreeting, buildUserGreeting } from '../../lib/greeting.js';

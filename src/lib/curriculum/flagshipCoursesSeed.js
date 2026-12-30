@@ -1,4 +1,8 @@
 /**
+ * Legacy curriculum seed data (test-only; not the live catalogue): flagshipCoursesSeed.js. Exports: createFlagshipCurriculumSeed.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
+/**
  * Flagship Courses Curriculum Seed
  *
  * Implements four complete, published, end-to-end flagship courses connected

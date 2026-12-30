@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261121000001_extensions_and_schema.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261121000001_extensions_and_schema.sql
 -- Ordered base schema migration for Kord (idempotent, non-destructive).
 

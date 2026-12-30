@@ -1,3 +1,7 @@
+/**
+ * Legacy curriculum seed data (test-only; not the live catalogue): writingCourses.js. Exports: WRITING_COURSE_BUILDERS.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { WRITING_A_BUILDERS } from './writingA.js';
 import { WRITING_B_BUILDERS } from './writingB.js';
 import { WRITING_C_BUILDERS } from './writingC.js';

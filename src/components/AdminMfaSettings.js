@@ -1,3 +1,7 @@
+/**
+ * UI component: AdminMfaSettings.js. Exports: renderAdminMfaSettingsHtml, bindAdminMfaSettings.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import {
   mfaListFactors,
   mfaEnrollTotp,

@@ -1,3 +1,5 @@
+-- Supabase bootstrap SQL: 05_seed.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 05_seed.sql
 -- Clean Kord structural baseline seed (curriculum reset):
 -- Seeds only the 7 foundational skill categories.

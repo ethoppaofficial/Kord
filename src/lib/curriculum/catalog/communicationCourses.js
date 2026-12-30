@@ -1,3 +1,7 @@
+/**
+ * Legacy curriculum seed data (test-only; not the live catalogue): communicationCourses.js. Exports: COMMUNICATION_COURSE_BUILDERS.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { COMM_A_BUILDERS } from './commA.js';
 import { COMM_B_BUILDERS } from './commB.js';
 import { COMM_C_BUILDERS } from './commC.js';

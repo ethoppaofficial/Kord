@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261121000005_progression_functions.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261121000005_progression_functions.sql
 -- Internal progression engine and authenticated learner progression RPCs.
 

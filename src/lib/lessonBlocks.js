@@ -1,3 +1,7 @@
+/**
+ * Core library module: lessonBlocks.js. Exports: BLOCK_TYPE_CATALOG, createEmptyBlock.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 // SEC-11: the legacy renderLessonBlocks renderer was removed. It was
 // unused by every page (only BLOCK_TYPE_CATALOG / createEmptyBlock are
 // imported) and emitted knowledge-check answers into the DOM as

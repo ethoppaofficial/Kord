@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261222000018_resubmission_turnaround_policy.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- Resubmission & turnaround policy (approved 2026-12-22)
 -- 3 attempts per lesson assignment / challenge (initial + 2 resubmits).
 -- After the final failed attempt the learner requests an admin unlock with a

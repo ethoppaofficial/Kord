@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261121000002_constraints_and_indexes.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261121000002_constraints_and_indexes.sql
 -- Hardened check constraints and query performance indexes (idempotent, non-destructive).
 

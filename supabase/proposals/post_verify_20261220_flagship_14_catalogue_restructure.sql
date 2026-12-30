@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): post_verify_20261220_flagship_14_catalogue_restructure.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- READ-ONLY POST-FLIGHT VERIFICATION FOR STEP 1 ONLY
 -- File: supabase/proposals/post_verify_20261220_flagship_14_catalogue_restructure.sql

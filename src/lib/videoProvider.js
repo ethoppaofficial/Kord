@@ -1,3 +1,7 @@
+/**
+ * Core library module: videoProvider.js. Exports: VIDEO_PROVIDERS, listSupportedVideoProviders, normalizeVideoEntry, renderVideoPlayerHtml.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { escapeHtml } from './formatters.js';
 
 /**

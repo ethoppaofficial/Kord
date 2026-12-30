@@ -1,3 +1,5 @@
+-- Supabase bootstrap SQL: 06_dashboard.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 06_dashboard.sql (Synchronized with migrations 000008, 20261122000010, 20261123000011, and 20261129000015)
 
 -- Hardened unified dashboard RPC returning full learner metrics, enrolled courses, and real study time series.

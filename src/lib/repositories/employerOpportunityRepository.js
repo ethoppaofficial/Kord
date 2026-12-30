@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): employerOpportunityRepository.js. Exports: normaliseRequiredSkills, listMyOpportunities, saveEmployerOpportunity, submitOpportunityForReview, publishOpportunity, closeOpportunity.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { requireSupabaseClient, supabase } from '../supabase.js';
 import { validateOpportunityForm } from '../validators.js';
 

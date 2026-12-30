@@ -1,3 +1,7 @@
+/**
+ * Core library module: theme.js. Exports: THEME_STORAGE_KEY, USER_THEME_STORAGE_PREFIX, normalizeTheme, getSystemTheme, resolvePreferredTheme, applyThemeToDocument.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 export const THEME_STORAGE_KEY = 'kord_theme_preference';
 export const USER_THEME_STORAGE_PREFIX = 'kord_theme_preference:';
 

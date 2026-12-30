@@ -1,3 +1,7 @@
+/**
+ * Core library module: turnstile.js. Exports: resolveTurnstileSiteKey, renderTurnstileField, mountTurnstile, bindTurnstileToSubmit.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 // Cloudflare Turnstile integration (SEC-13).
 //
 // The site key is public by design (it ships in every visitor's browser);

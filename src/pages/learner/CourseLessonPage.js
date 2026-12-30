@@ -1,3 +1,7 @@
+/**
+ * Page module: CourseLessonPage.js. Exports: renderCourseLessonPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import { resolveCourseHierarchy, renderHierarchyGuard } from '../../lib/courseNavigation.js';
 import { saveLessonNotes, toggleLessonComplete } from '../../lib/repositories/progressRepository.js';
 import {

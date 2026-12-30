@@ -1,3 +1,7 @@
+/**
+ * Legacy curriculum seed data (test-only; not the live catalogue): courseBuilder.js. Exports: buildCoursePackage, buildDomainCourse.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { DEFAULT_ALLOWED_MIME_TYPES } from '../validators.js';
 import { expandDomainLessonSpec } from './curriculumExpander.js';
 

@@ -1,3 +1,7 @@
+/**
+ * Core library module: idempotency.js. Exports: buildIdempotencyKey, runIdempotent, clearIdempotencyCache.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { registerSessionCleanup } from './sessionLifecycle.js';
 
 /** @type {Map<string, Promise<unknown>>} */

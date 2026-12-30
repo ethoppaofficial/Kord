@@ -1,3 +1,7 @@
+/**
+ * UI component: AppLayout.js. Exports: renderAppLayout.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import { escapeHtml } from '../lib/formatters.js';
 import { icon, kordLogoSvg } from '../lib/icons.js';
 
