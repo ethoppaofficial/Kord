@@ -1,3 +1,7 @@
+/**
+ * Page module: AdminContentPage.js. Exports: renderAdminContentPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import {
   listCategories,
   listSkills,
