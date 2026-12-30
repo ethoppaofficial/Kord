@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): contentRepository.js. Exports: validateCourseForPublish, normalizeCourseContentCounts, getCourseContentCounts, attachCourseContentCounts, listCategories, adminUpsertCategory.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { supabase, requireSupabaseClient } from '../supabase.js';
 import { slugify } from '../formatters.js';
 import { buildIdempotencyKey, runIdempotent } from '../idempotency.js';

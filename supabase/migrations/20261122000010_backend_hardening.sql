@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261122000010_backend_hardening.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261122000010_backend_hardening.sql
 -- Forward-only backend hardening pass:
 --   - Least-privilege table/column grants & admin RPC question mutations

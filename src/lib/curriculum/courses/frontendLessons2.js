@@ -1,4 +1,8 @@
 /**
+ * Legacy curriculum seed data (test-only; not the live catalogue): frontendLessons2.js. Exports: buildFrontendPhasesPart2.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
+/**
  * Frontend Development Foundations — Modules 5–8 Lesson Chapters (8 lessons)
  * JavaScript Fundamentals, DOM Manipulation, Forms & Validation, Integration & Deployment.
  */

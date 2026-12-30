@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261207000017_curriculum_reset_archive.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261207000017_curriculum_reset_archive.sql
 -- Non-destructive Kord curriculum reset:
 -- 1. Snapshots all legacy curriculum tables and pre-reset learner completion/skill states into private legacy_backup schema.

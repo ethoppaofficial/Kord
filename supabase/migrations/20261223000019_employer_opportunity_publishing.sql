@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261223000019_employer_opportunity_publishing.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- Employer Opportunity Publishing (phases 1-2: data model + security)
 -- Approved 2026-12-23. Hybrid policy: verification alone never unlocks
 -- direct publishing; an admin-approved first listing atomically publishes

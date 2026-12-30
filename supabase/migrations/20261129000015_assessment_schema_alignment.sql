@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261129000015_assessment_schema_alignment.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261129000015_assessment_schema_alignment.sql
 -- Additive, non-destructive alignment between PostgreSQL assessment schema/RPCs
 -- and the frontend assessment authoring & delivery engine.
