@@ -1,3 +1,7 @@
+/**
+ * Core library module: skillCovers.js. Exports: resolveSkillCoverSpec, buildSkillCoverSvgDataUri, resolveSkillCover, renderSkillCoverHtml.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { escapeHtml, slugify } from './formatters.js';
 
 /** @typedef {{ c1: string; c2: string; accent: string; accentSoft: string; secondary: string; label: string }} SkillCoverPalette */

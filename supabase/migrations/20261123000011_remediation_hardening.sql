@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261123000011_remediation_hardening.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261123000011_remediation_hardening.sql
 -- Comprehensive remediation:
 --   1. Profile account_status ('active' | 'suspended') & strict caller-role protection
