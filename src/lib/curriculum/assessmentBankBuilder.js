@@ -1,4 +1,8 @@
 /**
+ * Legacy curriculum seed data (test-only; not the live catalogue): assessmentBankBuilder.js. Exports: computeLessonQuestionCount, enrichCurriculumAssessments.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
+/**
  * Curriculum Assessment Bank Synthesis & Normalization Builder
  *
  * Ensures every course in Kord's seed has:

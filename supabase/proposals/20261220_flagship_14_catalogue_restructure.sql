@@ -1,3 +1,5 @@
+-- Supabase proposal package (not an applied migration): 20261220_flagship_14_catalogue_restructure.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- =============================================================================
 -- PROPOSAL ONLY — DO NOT APPLY TO PRODUCTION WITHOUT EXPLICIT OWNER APPROVAL
 -- File: supabase/proposals/20261220_flagship_14_catalogue_restructure.sql

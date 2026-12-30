@@ -1,3 +1,7 @@
+/**
+ * Core library module: contentPackage.js. Exports: CONTENT_PACKAGE_SCHEMA_VERSION, CONTENT_PACKAGE_TYPE, MAX_PACKAGE_BYTES, MAX_PACKAGE_LESSONS, MIN_INSTRUCTIONAL_TEXT_CHARS, ALLOWED_BLOCK_TYPES_LIST.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { BLOCK_TYPE_CATALOG } from './lessonBlocks.js';
 import { normalizeVideoEntry } from './videoProvider.js';
 

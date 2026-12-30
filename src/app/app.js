@@ -1,3 +1,7 @@
+/**
+ * App shell: app.js. Exports: mountApp.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import { matchRoute } from './router.js';
 import { supabaseConfigError, getDetectedClockSkewSeconds } from '../lib/supabase.js';
 import * as defaultAuthRepository from '../lib/repositories/authRepository.js';

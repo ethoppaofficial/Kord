@@ -1,3 +1,5 @@
+-- Supabase migration (applied in filename order; do not edit after applying): 20261127000014_content_import_export_recovery.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 20261127000014_content_import_export_recovery.sql
 -- Adds atomic transactional JSON bulk lesson import, full curriculum snapshot capture,
 -- course snapshot recovery, and import audit history tracking without touching learner records.

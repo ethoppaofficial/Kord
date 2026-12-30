@@ -1,3 +1,7 @@
+/**
+ * Page module: AdminSubmissionsPage.js. Exports: renderAdminSubmissionsPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import {
   adminListSubmissions,
   adminReviewSubmission,

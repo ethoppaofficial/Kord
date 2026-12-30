@@ -1,3 +1,7 @@
+/**
+ * UI component: LessonAssignmentWorkspace.js. Exports: renderLessonAssignmentWorkspace, bindLessonAssignmentWorkspace.
+ * Full documentation: docs/codebase/02-COMPONENTS.md
+ */
 import {
   saveLessonAssignmentDraft,
   uploadLessonAssignmentFile,

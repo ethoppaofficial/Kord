@@ -1,3 +1,7 @@
+/**
+ * Repository (Supabase data access): authRepository.js. Exports: createAuthService, getCurrentSession, getCurrentSessionResult, signIn, signUp, resendConfirmation.
+ * Full documentation: docs/codebase/03-LIB-SERVICES-HOOKS.md
+ */
 import { supabase, requireSupabaseClient, resolveAuthRedirectUrl } from '../supabase.js';
 import { extractFirstName } from '../greeting.js';
 import { runSessionCleanup } from '../sessionLifecycle.js';

@@ -1,3 +1,5 @@
+-- Supabase bootstrap SQL: 02_security.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 02_security.sql (Synchronized with migrations 000003-000004, 20261122000010, 20261123000011, and 20261129000015)
 
 -- 20261121000003_auth_and_profiles.sql

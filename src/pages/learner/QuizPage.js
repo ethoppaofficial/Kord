@@ -1,3 +1,7 @@
+/**
+ * Page module: QuizPage.js. Exports: renderQuizPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import {
   getQuizForLearner,
   getQuizAttempts,

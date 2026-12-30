@@ -1,3 +1,7 @@
+/**
+ * Page module: AdminQuizzesPage.js. Exports: renderAdminQuizzesPage.
+ * Full documentation: docs/codebase/01-PAGES-AND-ROUTES.md
+ */
 import {
   adminListAllQuizzes,
   adminUpsertAssessment,

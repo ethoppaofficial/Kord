@@ -1,3 +1,5 @@
+-- Supabase bootstrap SQL: 01_schema.sql.
+-- Full documentation: docs/codebase/04-DATABASE-SUPABASE.md
 -- 01_schema.sql (Synchronized with migrations 000001-000002, 20261123000011, and 20261129000015)
 
 -- 20261121000001_extensions_and_schema.sql
